@@ -25,7 +25,7 @@
 // screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
-import { appendFileSync, existsSync, openSync, readSync, closeSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, openSync, readSync, closeSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -47,7 +47,22 @@ if (!meetingUrl) {
   console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice V] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
   process.exit(2);
 }
-const api = (flag('api', process.env.HARVEST_API_URL || 'https://gateway.tryharvest.ai/v1')).replace(/\/$/, '');
+function validateApiOrigin(raw) {
+  let parsed;
+  try { parsed = new URL(raw); } catch {
+    console.error('Invalid --api URL.');
+    process.exit(2);
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    console.error('Refusing non-HTTPS --api URL for non-loopback host (would send API key in plaintext).');
+    process.exit(2);
+  }
+  return raw.replace(/\/$/, '');
+}
+
+const api = validateApiOrigin(flag('api', process.env.HARVEST_API_URL || 'https://gateway.tryharvest.ai/v1'));
 const eventsFile = resolve(flag('output', flag('events', 'meeting-events.jsonl')));
 const commandsFile = resolve(flag('commands', 'meeting-commands.jsonl'));
 const vadTimeoutMs = Math.round(Number(flag('vad-timeout', '1.25')) * 1000);
@@ -63,7 +78,7 @@ function readKey() {
 
 const emit = (event) => {
   const line = JSON.stringify({ ts: new Date().toISOString(), ...event });
-  appendFileSync(eventsFile, line + '\n');
+  appendFileSync(eventsFile, line + '\n', { mode: 0o600 });
   process.stdout.write(line + '\n');
 };
 const rest = async (method, path, body) => {
@@ -76,7 +91,10 @@ const rest = async (method, path, body) => {
   return { status: res.status, json };
 };
 
-if (!existsSync(commandsFile)) writeFileSync(commandsFile, '');
+if (!existsSync(commandsFile)) {
+  writeFileSync(commandsFile, '', { mode: 0o600 });
+  try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
+}
 let botId;
 let ws;
 let ended = false;
@@ -118,9 +136,14 @@ if (created.status >= 400 || created.json.status === 'failed' || created.json.st
   process.exit(1);
 }
 botId = created.json.bot_id;
+if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
+  emit({ event: 'call.error', reason: 'invalid_bot_id' });
+  process.exit(1);
+}
 if (created.json.webhook_secret) {
   const secretFile = `${commandsFile}.webhook-secret`;
-  writeFileSync(secretFile, `${created.json.webhook_secret}\n`);
+  writeFileSync(secretFile, `${created.json.webhook_secret}\n`, { mode: 0o600 });
+  try { chmodSync(secretFile, 0o600); } catch { /* Windows */ }
   emit({ event: 'webhook.ready', path: secretFile, subscription_id: created.json.webhook_subscription_id });
 }
 emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operation_id, state: created.json.state });
