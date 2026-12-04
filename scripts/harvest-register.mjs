@@ -12,7 +12,22 @@ import { join } from 'node:path';
 
 const [step, ...rest] = process.argv.slice(2);
 const flag = (name) => { const i = rest.indexOf(`--${name}`); return i >= 0 ? rest[i + 1] : undefined; };
-const base = (process.env.HARVEST_APP_URL || 'https://tryharvest.ai').replace(/\/$/, '');
+function validateBaseUrl(raw) {
+  let parsed;
+  try { parsed = new URL(raw); } catch {
+    console.error('Invalid HARVEST_APP_URL.');
+    process.exit(2);
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+    console.error('Refusing non-HTTPS HARVEST_APP_URL for non-loopback host.');
+    process.exit(2);
+  }
+  return raw.replace(/\/$/, '');
+}
+
+const base = validateBaseUrl(process.env.HARVEST_APP_URL || 'https://tryharvest.ai');
 const email = flag('email');
 if (!['send', 'verify'].includes(step) || !email || (step === 'verify' && !flag('code'))) {
   console.error('usage: harvest-register.mjs send --email E | verify --email E --code 123456');
@@ -38,7 +53,7 @@ function saveKey(token) {
   if (!token) { console.error('Harvest verify returned no key.'); process.exitCode = 1; return; }
   const dir = join(homedir(), '.harvest');
   const file = join(dir, 'config.json');
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   let config = {};
   try { config = JSON.parse(readFileSync(file, 'utf8')); } catch { /* new file */ }
   writeFileSync(file, JSON.stringify({ ...config, api_key: token }, null, 2), { mode: 0o600 });
