@@ -7,7 +7,7 @@
       "name": "harvest-meeting",
       "source": "./",
       "description": "Join Google Meet as an AI bot through the Harvest Partner API (no MCP).",
-      "version": "0.1.0"
+      "version": "0.2.0"
     }
   ]
 }

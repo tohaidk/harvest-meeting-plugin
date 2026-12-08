@@ -1,0 +1,140 @@
+// Bridge against a fake gateway (HTTP + a bare WebSocket server, no npm deps).
+// Run: node --test scripts/*.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const scriptsDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
+const CLIENT = `harvest-meeting/${JSON.parse(readFileSync(join(scriptsDir, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version}`;
+const wait = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); };
+
+// gateway(onHttp, onWsMessage): onHttp(req) returns [status, body]; onWsMessage(cmd, send) handles stream commands.
+async function gateway(onHttp, onWsMessage = () => {}) {
+  const seen = { http: [], ws: [] };
+  const server = createServer((req, res) => {
+    seen.http.push(req.headers['x-harvest-client']);
+    const [status, body] = onHttp(req);
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  });
+  server.on('upgrade', (req, sock) => {
+    seen.ws.push(req.headers['x-harvest-client']);
+    seen.wsUrl = req.url;
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: harvest.v1\r\n\r\n`);
+    const send = (obj) => {
+      const p = Buffer.from(JSON.stringify(obj));
+      sock.write(Buffer.concat([Buffer.from(p.length < 126 ? [0x81, p.length] : [0x81, 126, p.length >> 8, p.length & 255]), p]));
+    };
+    seen.send = send;
+    let buf = Buffer.alloc(0);
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      for (;;) { // client frames are masked; payloads here are < 64 KiB
+        if (buf.length < 2) return;
+        let len = buf[1] & 127; let off = 2;
+        if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+        if (buf.length < off + 4 + len) return;
+        const mask = buf.subarray(off, off + 4);
+        const data = Buffer.from(buf.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]);
+        const op = buf[0] & 15;
+        buf = buf.subarray(off + 4 + len);
+        if (op === 1) onWsMessage(JSON.parse(data.toString('utf8')), send);
+        if (op === 8) sock.end();
+      }
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { seen, server, api: `http://127.0.0.1:${server.address().port}/v1` };
+}
+
+function bridge(api, extra = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'harvest-bridge-'));
+  const ev = join(dir, 'ev.jsonl'); const cmd = join(dir, 'cmd.jsonl');
+  writeFileSync(cmd, '');
+  const child = spawn(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), 'https://meet.google.com/abc-defg-hij',
+    '--api', api, '--output', ev, '--commands', cmd, ...extra], { env: { ...process.env, HARVEST_API_KEY: 'k' }, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const exited = new Promise((r) => child.once('exit', r));
+  const events = () => (existsSync(ev) ? readFileSync(ev, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return { child, cmd, events, exited, stderr: () => stderr };
+}
+
+const joined = (req) => (req.method === 'POST' ? [201, { bot_id: 'b1', operation_id: 'op', state: 'spawning' }] : req.method === 'GET' ? [200, { state: 'active' }] : [200, {}]);
+
+test('speak: short line held while people talk plays when quiet; long text is split and deferred; client header on every request', async () => {
+  const speaks = [];
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type !== 'speak' && cmd.type !== 'tts.speak') return; // the gateway aliases tts.speak and echoes the name
+    speaks.push(cmd.text);
+    // Someone is talking for every first try; the room goes quiet right after.
+    if (cmd._retried) { send({ type: 'result', command: cmd.type, status: 'completed' }); return; }
+    send({ type: 'result', command: cmd.type, status: 'rejected', reason: 'floor_timeout' });
+    setTimeout(() => send({ type: 'meeting.active_speaker', id: null, name: null }), 100);
+  });
+  const b = bridge(g.api, ['--window-pause-ms', '250']);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Vadym' });
+    appendFileSync(b.cmd, JSON.stringify({ command: 'tts.speak', text: 'Привет, Вадим!' }) + '\n');
+    await wait(() => speaks.length >= 2);
+    const long = Array.from({ length: 12 }, (_, i) => `Sentence number ${i} is here to make this answer long enough.`).join(' ');
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: long }) + '\n');
+    await wait(() => b.events().filter((e) => e.event === 'speak.deferred').length >= 3);
+
+    assert.deepEqual(speaks.slice(0, 2), ['Привет, Вадим!', 'Привет, Вадим!']);
+    const chunks = speaks.slice(2);
+    assert.ok(chunks.length >= 3 && chunks.every((c) => c.length <= 270), `chunks: ${chunks.map((c) => c.length)}`);
+    assert.equal(chunks.join(' '), long);
+    const ev = b.events();
+    assert.equal(ev.filter((e) => e.event === 'speak.held').length, 1);
+    assert.equal(ev.filter((e) => e.event === 'speak.deferred').length, chunks.length);
+    assert.equal(ev.find((e) => e.name === 'Vadym')?.event, 'participant.joined');
+    assert.ok(g.seen.http.length >= 2 && [...g.seen.http, ...g.seen.ws].every((h) => h === CLIENT), JSON.stringify(g.seen));
+    assert.equal(g.seen.ws.length, 1);
+    assert.match(g.seen.wsUrl, /[?&]window_pause_ms=250(&|$)/);
+
+    appendFileSync(b.cmd, JSON.stringify({ type: 'leave' }) + '\n');
+    assert.equal(await b.exited, 0);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+test('gateway 426 client_outdated: one stderr line, client.outdated event, non-zero exit before joining', async () => {
+  const g = await gateway(() => [426, { error: { code: 'client_outdated', required: '9.9.9', current: '0.0.1', update: 'claude plugin update harvest-meeting@harvest' } }]);
+  const b = bridge(g.api);
+  try {
+    assert.equal(await b.exited, 3);
+    assert.match(b.stderr(), /too old.*9\.9\.9/);
+    assert.deepEqual(b.events().map((e) => [e.event, e.required, e.current]), [['client.outdated', '9.9.9', '0.0.1']]);
+  } finally {
+    g.server.close();
+  }
+});
+
+test('a bot that never joined exits without opening a stream', async () => {
+  const g = await gateway((req) => (req.method === 'GET' ? [200, { state: 'rejected' }] : joined(req)));
+  const b = bridge(g.api);
+  try {
+    assert.equal(await b.exited, 0);
+    assert.equal(g.seen.ws.length, 0);
+    assert.equal(b.events().at(-1).event, 'call.ended');
+  } finally {
+    g.server.close();
+  }
+});
+
+test('--language takes only an ISO-639-1 code', async () => {
+  const b = bridge('http://127.0.0.1:9/v1', ['--language', 'russian']);
+  assert.equal(await b.exited, 2);
+  assert.match(b.stderr(), /ISO-639-1/);
+});

@@ -14,18 +14,20 @@
 //   --max-duration MIN        leave after this many minutes
 //   --alone-timeout SEC       leave this long after everyone else left
 //   --vad-timeout SEC         merge finals into one user.message after this much quiet (default 1.25)
+//   --window-pause-ms MS      server transcript.window pause (150-1500; default is the server's)
 //   --output / --events FILE  events file (JSON lines); events are also printed to stdout
 //   --commands FILE           commands file (JSON lines); stdin lines work too
 //   --api URL                 default https://gateway.tryharvest.ai/v1
 //
 // Events have an "event" field: call.created, call.bot_waiting_room, call.bot_ready, transcript.final,
 // user.message, greeting.prompt, participant.joined, participant.left, chat.received, active_speaker,
-// agent.request, command.ack, command.error, call.ended, plus raw stream events.
+// agent.request, command.ack, command.error, speak.held, speak.deferred, client.outdated, call.ended,
+// plus raw stream events.
 // Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise_hand,
 // screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
-import { appendFileSync, chmodSync, existsSync, openSync, readSync, closeSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -62,6 +64,8 @@ function validateApiOrigin(raw) {
   return raw.replace(/\/$/, '');
 }
 
+// The gateway refuses clients older than its minimum (HTTP 426 client_outdated); it reads this header.
+const CLIENT = `harvest-meeting/${JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8')).version}`;
 const api = validateApiOrigin(flag('api', process.env.HARVEST_API_URL || 'https://gateway.tryharvest.ai/v1'));
 const eventsFile = resolve(flag('output', flag('events', 'meeting-events.jsonl')));
 const commandsFile = resolve(flag('commands', 'meeting-commands.jsonl'));
@@ -84,16 +88,32 @@ const emit = (event) => {
 const rest = async (method, path, body) => {
   const res = await fetch(api + path, {
     method,
-    headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'X-Harvest-Client': CLIENT },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const json = await res.json().catch(() => ({}));
+  if (res.status === 426 && json.error?.code === 'client_outdated') {
+    const { required, current, update } = json.error;
+    console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}`);
+    emit({ event: 'client.outdated', required, current, update });
+    process.exit(3);
+  }
   return { status: res.status, json };
 };
 
 if (!existsSync(commandsFile)) {
   writeFileSync(commandsFile, '', { mode: 0o600 });
   try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
+}
+// Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id and
+// says so out loud, so the room knows why the agent goes quiet (Anton, 2026-12-08, HAR-501).
+const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
+if (sessionId) {
+  const stateFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.json`);
+  mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
+  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile }));
+  // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
+  process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
 }
 let botId;
 let ws;
@@ -114,7 +134,11 @@ process.on('SIGTERM', () => void finish('terminated'));
 const body = { meet_url: meetingUrl };
 const name = flag('name'); if (name) body.bot_name = name;
 const voice = flag('voice'); if (voice) body.voice = voice;
-const language = flag('language'); if (language) body.language = language;
+// An ISO-639-1 code fixes transcription and the summary; unset auto-detects per turn, which wrote
+// Russian speech in other alphabets (Anton, 2026-11-26).
+const language = flag('language');
+if (language && !/^[a-z]{2}$/.test(language)) { console.error('--language takes an ISO-639-1 code, e.g. ru or en'); process.exit(2); }
+if (language) body.language = language;
 const context = flag('context'); if (context) body.context = context;
 const triggers = flag('trigger-words'); if (triggers) body.trigger_words = triggers;
 if (flag('voice-strategy') === 'realtime') body.mode = 'realtime';
@@ -162,7 +186,8 @@ for (let i = 0; i < 70 && !ended; i += 1) {
   if (TERMINAL.has(state)) await finish(state);
   await new Promise((r) => setTimeout(r, 3000));
 }
-if (last !== 'active') await finish(`join_${last || 'timeout'}`);
+// finish() exits shortly; wait for it instead of opening a stream for a bot that never joined.
+if (last !== 'active') { await finish(`join_${last || 'timeout'}`); await new Promise(() => {}); }
 const webpage = flag('webpage-url');
 if (webpage) {
   const r = await rest('POST', `/sessions/${botId}/camera-page`, { url: webpage });
@@ -186,16 +211,24 @@ const flushUserMessage = () => {
     hint: 'If this is for you: first speak a 1-3 word acknowledgment in their language, then work on the answer.' });
   pending = [];
 };
-ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?partials=false`, ['harvest.v1', `harvest.bearer.${key}`]);
+const windowPauseMs = flag('window-pause-ms');
+ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?partials=false${windowPauseMs ? `&window_pause_ms=${encodeURIComponent(windowPauseMs)}` : ''}`,
+  { protocols: ['harvest.v1', `harvest.bearer.${key}`], headers: { 'X-Harvest-Client': CLIENT } });
 ws.onmessage = (m) => {
   let e;
   try { e = JSON.parse(String(m.data)); } catch { return; }
   const { type, ...data } = e;
   if (type === 'result') {
-    emit({ event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack', ...data });
+    emit({ ...data, event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
+    if (SPEAK.has(data.command)) retryOnce(sentSpeaks.shift(), data);
     return;
   }
-  emit({ event: RENAME[type] || type, ...data });
+  // `data` may carry its own `event` field (participant joined/left); the stream type wins.
+  emit({ ...data, event: RENAME[type] || type });
+  // The room went quiet: a short line held back while someone talked (a greeting) plays now.
+  if (type === 'meeting.active_speaker' && data.id == null && heldShort && Date.now() - heldShort.at < HOLD_SHORT_MS) {
+    const cmd = heldShort.cmd; heldShort = null; sendCmd({ ...cmd, _retried: true });
+  }
   if (type === 'transcript.final' && !data.is_self) {
     // One user.message per turn: finals separated by less than --vad-timeout are one message.
     pending.push({ speaker: data.speaker, text: data.text });
@@ -214,14 +247,52 @@ ws.onopen = () => emit({ event: 'call.bot_ready', bot_id: botId,
   hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
 
 // 4. Commands: from the commands file and from stdin, one JSON object per line.
+// The server takes at most 280 characters per speak; longer text is split at sentence ends.
+const SPEAK = new Set(['speak', 'tts.speak']);
+const MAX_SPEAK = 270;
+function speakChunks(text) {
+  const out = [];
+  let cur = '';
+  for (const part of text.match(/[^.!?…]+[.!?…]*\s*/g) || [text]) {
+    if (cur && (cur + part).length > MAX_SPEAK) { out.push(cur.trim()); cur = ''; }
+    cur += part;
+    while (cur.length > MAX_SPEAK) { const cut = cur.lastIndexOf(' ', MAX_SPEAK) > 0 ? cur.lastIndexOf(' ', MAX_SPEAK) : MAX_SPEAK; out.push(cur.slice(0, cut).trim()); cur = cur.slice(cut); }
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+// Someone is talking (floor_timeout / queued_hand_raised): the line is not queued behind them. A short
+// line (a greeting) is held and plays once the room is quiet; a longer one is dropped with speak.deferred
+// and the agent decides by context whether to raise its hand; the bridge never raises it (Anton, 2026-11-25).
+// Right after a cut (post_interrupt_cooldown) the line is sent once more. A line a human interrupted is not.
+const sentSpeaks = [];
+const HOLD_SHORT_CHARS = 80;
+const HOLD_SHORT_MS = 15_000;
+let heldShort = null;
+function sendCmd(cmd) {
+  if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type }); return; }
+  if (SPEAK.has(cmd.type)) { sentSpeaks.push(cmd); if (!cmd._retried) heldShort = null; }
+  ws.send(JSON.stringify(cmd));
+}
+function retryOnce(cmd, result) {
+  if (!cmd || cmd._retried || result.status !== 'rejected') return;
+  if (result.reason === 'queued_hand_raised' || result.reason === 'floor_timeout') {
+    if (cmd.text?.length <= HOLD_SHORT_CHARS) { heldShort = { cmd, at: Date.now() }; emit({ event: 'speak.held', text: cmd.text }); return; }
+    emit({ event: 'speak.deferred', reason: 'someone_talking', text: cmd.text,
+      guidance: 'Not played: someone is talking. If you still have something worth adding, send {"type":"raise-hand"} once and speak when invited; otherwise drop it.' });
+    return;
+  }
+  if (result.reason !== 'post_interrupt_cooldown') return;
+  setTimeout(() => sendCmd({ ...cmd, _retried: true }), Math.min(5000, Number(result.retry_after_ms) || 1000));
+}
 const send = (line) => {
   if (!line.trim()) return;
   let cmd;
   try { cmd = JSON.parse(line); } catch { emit({ event: 'command.error', reason: 'invalid_json' }); return; }
   const type = cmd.type || cmd.command;
   if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
-  if (ws?.readyState === 1) ws.send(JSON.stringify({ ...cmd, type }));
-  else emit({ event: 'command.error', reason: 'stream_not_open', command: type });
+  if (SPEAK.has(type) && typeof cmd.text === 'string') { for (const text of speakChunks(cmd.text)) sendCmd({ ...cmd, type, text }); return; }
+  sendCmd({ ...cmd, type });
 };
 let offset = statSync(commandsFile).size;
 const pump = () => {
