@@ -1,0 +1,11 @@
+{
+  "description": "Tell the meeting the agent is compacting its context, then that it is back.",
+  "hooks": {
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/compact-notice.mjs"], "timeout": 5 }] }
+    ],
+    "PostCompact": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/compact-notice.mjs"], "timeout": 5 }] }
+    ]
+  }
+}
