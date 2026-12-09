@@ -1,10 +1,11 @@
 // HAR-501: Claude Code compaction makes the agent go silent; the plugin hook tells the meeting why.
+// HAR-556: after compaction the SessionStart hook gives the agent the meeting back.
 // Run: node --test scripts/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ const home = mkdtempSync(join(tmpdir(), 'harvest-home-'));
 const env = { ...process.env, HOME: home, USERPROFILE: home };
 const bridges = join(home, '.harvest', 'bridges');
 const hook = (input) => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), env, encoding: 'utf8' });
+const URL_ = 'https://meet.google.com/abc-defg-hij';
 const wait = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); };
 
 // Bridge whose POST /bots hangs until release(): it is alive with its state file written.
@@ -24,29 +26,59 @@ async function startBridge(session) {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const dir = mkdtempSync(join(tmpdir(), 'harvest-bridge-'));
   const commands = join(dir, 'cmd.jsonl');
-  const child = spawn(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), 'https://meet.google.com/abc-defg-hij',
-    '--api', `http://127.0.0.1:${server.address().port}/v1`, '--output', join(dir, 'ev.jsonl'), '--commands', commands],
+  const events = join(dir, 'ev.jsonl');
+  const child = spawn(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), URL_,
+    '--api', `http://127.0.0.1:${server.address().port}/v1`, '--output', events, '--commands', commands],
   { env: { ...env, HARVEST_API_KEY: 'k', CLAUDE_CODE_SESSION_ID: session }, stdio: 'ignore' });
   const exited = new Promise((r) => child.once('exit', r));
   const state = join(bridges, `${session}.json`);
   await wait(() => existsSync(state) && release);
   if (!release || !existsSync(state)) { child.kill(); server.close(); assert.fail('bridge wrote no state file'); }
-  return { child, commands, state, stop: async () => { release(); await exited; server.close(); } };
+  return { child, commands, events, state, stop: async () => { release(); await exited; server.close(); } };
 }
 
 test('bridge records its session; hook speaks before and after compaction; file removed on exit', async () => {
   const b = await startBridge('s1');
-  assert.deepEqual(JSON.parse(readFileSync(b.state, 'utf8')), { pid: b.child.pid, commands: b.commands });
+  assert.deepEqual(JSON.parse(readFileSync(b.state, 'utf8')), { pid: b.child.pid, commands: b.commands, events: b.events, url: URL_ });
 
   const pre = hook({ hook_event_name: 'PreCompact', session_id: 's1', trigger: 'auto' });
   assert.deepEqual([pre.status, pre.stdout], [0, '']);
   assert.equal(hook({ hook_event_name: 'PreCompact', session_id: 'other' }).status, 0); // not this meeting
   hook({ hook_event_name: 'PostCompact', session_id: 's1', trigger: 'auto' });
   const lines = readFileSync(b.commands, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(lines, [{ type: 'speak', text: "One moment, I'm compressing my memory." }, { type: 'speak', text: "I'm back." }]);
+  assert.deepEqual(lines, [
+    { type: 'speak', text: "One moment, I'm compressing my memory." }, { type: 'set_state', state: 'thinking' },
+    { type: 'set_state', state: 'listening' }, { type: 'speak', text: "I'm back." }]);
 
   await b.stop();
   assert.equal(existsSync(b.state), false);
+});
+
+test('after compaction SessionStart gives the agent the meeting; other sources and sessions get nothing', async () => {
+  const b = await startBridge('s3');
+  const line = (e) => appendFileSync(b.events, JSON.stringify(e) + '\n');
+  for (let i = 1; i <= 25; i++) line({ event: 'transcript.final', speaker: 'Anton', text: `line ${i}` });
+  line({ event: 'transcript.final', is_self: true, speaker: 'Sam', text: 'x'.repeat(500) });
+  line({ event: 'active_speaker', id: null });
+  appendFileSync(b.events, 'not json\n');
+
+  const r = hook({ hook_event_name: 'SessionStart', session_id: 's3', source: 'compact' });
+  assert.equal(r.status, 0);
+  for (const want of [URL_, `pid ${b.child.pid}`, b.events, b.commands, 'Do not join again', 'Answer once per `user.message`',
+    `tail -n 0 -f ${JSON.stringify(b.events)} | grep --line-buffered`, 'Last 20 transcript lines', `you: ${'x'.repeat(200)}\n`,
+    'Anton: line 7\n', 'Anton: line 25\n']) {
+    assert.ok(r.stdout.includes(want), `missing: ${want}`);
+  }
+  assert.ok(!r.stdout.includes('Anton: line 6\n'));
+  assert.ok(!r.stdout.includes('## Update') && r.stdout.length < 10000); // hook stdout cap
+  assert.equal(readFileSync(b.commands, 'utf8'), ''); // says nothing in the meeting
+
+  for (const input of [{ source: 'startup' }, { source: 'resume' }, { source: 'compact', session_id: 'other' }]) {
+    const o = hook({ hook_event_name: 'SessionStart', session_id: 's3', ...input });
+    assert.deepEqual([o.status, o.stdout], [0, '']);
+  }
+  await b.stop();
+  assert.deepEqual([hook({ hook_event_name: 'SessionStart', session_id: 's3', source: 'compact' }).stdout], ['']); // bridge gone
 });
 
 test('bridge leaves a state file another bridge (rejoin) already replaced', async () => {
@@ -65,6 +97,10 @@ test('hook is a silent no-op when the bridge is gone or the input is junk', () =
 
   const r = hook({ hook_event_name: 'PreCompact', session_id: 'stale' });
   assert.deepEqual([r.status, r.stdout, readFileSync(cmd, 'utf8')], [0, '', '']);
+  const s = hook({ hook_event_name: 'SessionStart', session_id: 'stale', source: 'compact' });
+  assert.deepEqual([s.status, s.stdout], [0, '']);
+  const none = hook({ hook_event_name: 'SessionStart', session_id: 'no-meeting', source: 'compact' });
+  assert.deepEqual([none.status, none.stdout], [0, '']);
   const junk = spawnSync(process.execPath, [HOOK], { input: 'not json', env, encoding: 'utf8' });
   assert.deepEqual([junk.status, junk.stdout], [0, '']);
 });

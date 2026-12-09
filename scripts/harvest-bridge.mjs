@@ -105,13 +105,13 @@ if (!existsSync(commandsFile)) {
   writeFileSync(commandsFile, '', { mode: 0o600 });
   try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
 }
-// Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id and
-// says so out loud, so the room knows why the agent goes quiet (Anton, 2026-12-08, HAR-501).
+// Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id,
+// says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 if (sessionId) {
   const stateFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.json`);
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
-  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile }));
+  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl }));
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
   process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
 }
