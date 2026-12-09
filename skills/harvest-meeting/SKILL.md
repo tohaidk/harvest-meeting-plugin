@@ -144,6 +144,6 @@ If a call was running, join it again with the new bridge.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.1`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.2`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
