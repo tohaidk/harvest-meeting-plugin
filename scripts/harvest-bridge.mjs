@@ -5,7 +5,7 @@
 //
 // Options (AgentCall-compatible names):
 //   --name NAME               name the bot shows and says
-//   --voice VOICE             alloy ash ballad coral echo fable nova onyx sage shimmer verse marin cedar
+//   --voice VOICE             realtime only: marin | meridian | stone | gleam (otherwise use --voice-preset)
 //   --avatar A                cube | aura | ember                 (look and voice for this call; the
 //   --voice-preset V          charon | puck | kore | zephyr        allowed values: `harvest-bridge.mjs profile`)
 //   --voice-speed S           slow | medium | fast
@@ -54,7 +54,7 @@ const flag = (name, fallback) => {
 const meetingUrl = args.find((a) => /^https:\/\//.test(a));
 const profileMode = args[0] === 'profile';
 if (!meetingUrl && !profileMode) {
-  console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice V] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
+  console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice-preset P] [--voice-speed S] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
   process.exit(2);
 }
 function validateApiOrigin(raw) {
