@@ -32,12 +32,15 @@
 // plus raw stream events.
 // Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise_hand,
 // screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
+// Local files (the bridge uploads them; the bytes never pass through the model): share-image {path},
+// share-video {path}, share-slides {paths: [...]} (images in order, or one PDF); then next-slide,
+// prev-slide, goto-slide {slide}, video-play, video-pause, video-restart, stop-share.
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
 // arrive (live 2026-11-17 on Node 18: the caller heard nothing for two minutes).
@@ -304,12 +307,43 @@ function retryOnce(cmd, result) {
   if (result.reason !== 'post_interrupt_cooldown') return;
   setTimeout(() => sendCmd({ ...cmd, _retried: true }), Math.min(5000, Number(result.retry_after_ms) || 1000));
 }
+// Local file share: upload each file through a short-lived signed PUT, then show it (or the deck).
+const SHARE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.pdf': 'application/pdf' };
+const SHARE_FILES = new Set(['share-image', 'share-video', 'share-slides']);
+const refused = (r) => r.status >= 400 || r.json.status === 'rejected' || r.json.status === 'failed';
+async function uploadShareFile(path) {
+  const contentType = SHARE_TYPES[extname(path).toLowerCase()];
+  if (!contentType) throw new Error(`unsupported_file_type: ${Object.keys(SHARE_TYPES).join(' ')}`);
+  const bytes = readFileSync(path);
+  const up = await rest('POST', `/sessions/${botId}/share-upload`, { content_type: contentType, size_bytes: bytes.length });
+  if (refused(up)) throw new Error(up.json.reason || up.json.error?.code || `share_upload_http_${up.status}`);
+  const put = await fetch(up.json.upload_url, { method: 'PUT', headers: up.json.headers, body: bytes });
+  if (!put.ok) throw new Error(`upload_put_http_${put.status}`);
+  return up.json.asset_id;
+}
+async function shareFiles(cmd, type) {
+  try {
+    const paths = type === 'share-slides' ? cmd.paths ?? (cmd.path ? [cmd.path] : []) : [cmd.path];
+    if (!Array.isArray(paths) || !paths.length || !paths.every((p) => typeof p === 'string' && p)) throw new Error('path_required');
+    const ids = [];
+    for (const path of paths) ids.push(await uploadShareFile(resolve(path)));
+    const r = type === 'share-slides'
+      ? await rest('POST', `/sessions/${botId}/share-slides`, { asset_ids: ids })
+      : await rest('POST', `/sessions/${botId}/share-file`, { asset_id: ids[0] });
+    emit({ ...r.json, event: refused(r) ? 'command.error' : 'command.ack', command: type, id: cmd.id });
+  } catch (error) {
+    emit({ event: 'command.error', command: type, id: cmd.id, reason: error.message });
+  }
+}
+
 const send = (line) => {
   if (!line.trim()) return;
   let cmd;
   try { cmd = JSON.parse(line); } catch { emit({ event: 'command.error', reason: 'invalid_json' }); return; }
   const type = cmd.type || cmd.command;
   if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
+  if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
   if (SPEAK.has(type) && typeof cmd.text === 'string') { for (const text of speakChunks(cmd.text)) sendCmd({ ...cmd, type, text }); return; }
   sendCmd({ ...cmd, type });
 };
