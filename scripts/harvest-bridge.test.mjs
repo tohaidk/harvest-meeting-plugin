@@ -109,6 +109,55 @@ test('speak: short line held while people talk plays when quiet; long text is sp
   }
 });
 
+test('share-image / share-slides upload local files once, outside the stream, then show them; next-slide goes to the stream', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harvest-share-'));
+  const png = join(dir, 'shot.png'); writeFileSync(png, Buffer.alloc(1000, 1));
+  const pdf = join(dir, 'deck.pdf'); writeFileSync(pdf, '%PDF-1.4 deck');
+  writeFileSync(join(dir, 'notes.txt'), 'secret');
+  const calls = []; let assets = 0; const ws = [];
+  let api;
+  const g = await gateway((req) => {
+    calls.push([req.method, req.url, req.headers['content-type'], req.headers['content-length']]);
+    if (req.url.endsWith('/share-upload')) return [200, { status: 'ok', asset_id: `a${++assets}`, upload_url: `${api}/put/a${assets}`, method: 'PUT', headers: { 'content-type': assets === 1 ? 'image/png' : 'application/pdf' } }];
+    if (req.url.startsWith('/v1/put/')) return [200, {}];
+    if (req.url.endsWith('/share-file') || req.url.endsWith('/share-slides')) return [200, { status: 'completed', slide: 1, total: 3 }];
+    return joined(req);
+  }, (cmd) => ws.push(cmd));
+  api = g.api;
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'share-image', path: png }) + '\n');
+    await wait(() => b.events().some((e) => e.command === 'share-image'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'share-slides', paths: [pdf], id: 's1' }) + '\n');
+    await wait(() => b.events().some((e) => e.command === 'share-slides'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'share-image', path: join(dir, 'notes.txt') }) + '\n');
+    appendFileSync(b.cmd, JSON.stringify({ type: 'next-slide' }) + '\n');
+    await wait(() => ws.some((c) => c.type === 'next-slide'));
+    await wait(() => b.events().filter((e) => e.command === 'share-image').length === 2);
+
+    const shared = calls.filter(([method]) => method !== 'GET').slice(1); // after the bot create
+    assert.deepEqual(shared.map(([m, u, t, l]) => [m, u, t, l]), [
+      ['POST', '/v1/sessions/b1/share-upload', 'application/json', String(JSON.stringify({ content_type: 'image/png', size_bytes: 1000 }).length)],
+      ['PUT', '/v1/put/a1', 'image/png', '1000'],
+      ['POST', '/v1/sessions/b1/share-file', 'application/json', String(JSON.stringify({ asset_id: 'a1' }).length)],
+      ['POST', '/v1/sessions/b1/share-upload', 'application/json', String(JSON.stringify({ content_type: 'application/pdf', size_bytes: 13 }).length)],
+      ['PUT', '/v1/put/a2', 'application/pdf', '13'],
+      ['POST', '/v1/sessions/b1/share-slides', 'application/json', String(JSON.stringify({ asset_ids: ['a2'] }).length)],
+    ]);
+    const ev = b.events();
+    assert.deepEqual(ev.filter((e) => e.command === 'share-slides').map((e) => [e.event, e.id, e.total]), [['command.ack', 's1', 3]]);
+    const txt = ev.filter((e) => e.command === 'share-image').at(-1);
+    assert.equal(txt.event, 'command.error');
+    assert.match(txt.reason, /^unsupported_file_type/);
+    assert.ok(!ws.some((c) => String(c.type).startsWith('share-')), 'file shares never ride the stream');
+    appendFileSync(b.cmd, JSON.stringify({ type: 'leave' }) + '\n');
+    assert.equal(await b.exited, 0);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
 test('gateway 426 client_outdated: one stderr line, client.outdated event, non-zero exit before joining', async () => {
   const g = await gateway(() => [426, { error: { code: 'client_outdated', required: '9.9.9', current: '0.0.1', update: 'claude plugin update harvest-meeting@harvest' } }]);
   const b = bridge(g.api);

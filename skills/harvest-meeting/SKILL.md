@@ -96,6 +96,20 @@ Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`
 (`state`), `mic` (`action`: on|off|toggle), `inject.natural`, `admit-waiting`, `leave`.
 Each gets `command.ack` or `command.error`. A `speak` over 270 characters is split at sentence ends.
 
+Show a local file (where the gateway offers it; otherwise `command.error` with `not_available`). The bridge uploads
+the file itself, so never read it into the conversation:
+
+```bash
+echo '{"command":"share-image","path":"/abs/shot.png"}' >> "$COMMANDS"        # png jpg gif webp, up to 50 MB
+echo '{"command":"share-video","path":"/abs/demo.mp4"}' >> "$COMMANDS"        # mp4 webm, plays with sound
+echo '{"command":"share-slides","paths":["/abs/deck.pdf"]}' >> "$COMMANDS"    # one PDF, or images in order
+echo '{"command":"next-slide"}' >> "$COMMANDS"                               # prev-slide, goto-slide {"slide":3}
+echo '{"command":"video-pause"}' >> "$COMMANDS"                              # video-play, video-restart
+```
+
+It stays up until `screenshare.stop` or the next share. Events: `meeting.share_slide_changed` (`slide`, `total`)
+after every page change, `meeting.share_video_ended` when a video finishes.
+
 ## Events you get
 
 | event | meaning |
@@ -157,6 +171,6 @@ If a call was running, join it again with the new bridge.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.4`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.5`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
