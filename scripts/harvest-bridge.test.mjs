@@ -222,3 +222,29 @@ test('look and voice: flags go on the join; `profile` saves them with PATCH /v1/
     server.close();
   }
 });
+
+test('user.message: --vad-timeout timer by default; --turn-window takes the server window instead (HAR-594)', async () => {
+  const g = await gateway(joined);
+  const final = { type: 'transcript.final', seq: 1, speaker: 'Vadym', text: 'Сколько стоит?', is_self: false };
+  const window = { type: 'transcript.window', reason: 'pause', lines: [{ seq: 1, speaker: 'Vadym', text: 'Сколько стоит?' }] };
+  const said = (b) => b.events().filter((e) => e.event === 'user.message');
+  const timer = bridge(g.api, ['--vad-timeout', '0.2']);
+  try {
+    await wait(() => timer.events().some((e) => e.event === 'call.bot_ready'));
+    g.seen.send(final); g.seen.send(window);
+    await wait(() => said(timer).length > 0);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.deepEqual(said(timer).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит?']]); // the window is not a second turn
+  } finally { timer.child.kill(); }
+  const windowed = bridge(g.api, ['--vad-timeout', '0.2', '--turn-window']);
+  try {
+    await wait(() => windowed.events().some((e) => e.event === 'call.bot_ready'));
+    g.seen.send(final);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(said(windowed).length, 0); // no timer turn on the final
+    g.seen.send({ ...window, lines: [...window.lines, { seq: 2, speaker: 'Vadym', text: 'В месяц.' }] });
+    await wait(() => said(windowed).length > 0);
+    assert.deepEqual(said(windowed).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит? В месяц.']]);
+    assert.match(said(windowed)[0].hint, /acknowledgment/);
+  } finally { windowed.child.kill(); g.server.close(); }
+});

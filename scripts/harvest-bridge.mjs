@@ -22,6 +22,7 @@
 //   --alone-timeout SEC       leave this long after everyone else left
 //   --vad-timeout SEC         merge finals into one user.message after this much quiet (default 1.25)
 //   --window-pause-ms MS      server transcript.window pause (150-1500; default is the server's)
+//   --turn-window             user.message on the server's transcript.window instead of the --vad-timeout timer
 //   --output / --events FILE  events file (JSON lines); events are also printed to stdout
 //   --commands FILE           commands file (JSON lines); stdin lines work too
 //   --api URL                 default https://gateway.tryharvest.ai/v1
@@ -81,6 +82,9 @@ const api = validateApiOrigin(flag('api', process.env.HARVEST_API_URL || 'https:
 const eventsFile = resolve(flag('output', flag('events', 'meeting-events.jsonl')));
 const commandsFile = resolve(flag('commands', 'meeting-commands.jsonl'));
 const vadTimeoutMs = Math.round(Number(flag('vad-timeout', '1.25')) * 1000);
+// HAR-594: the fixed 1.25 s merge was ~1/3 of the think stage (user.message 1.25 s after every final). The server's
+// window already ends the turn on its own pause (600 ms) and holds while VAD still hears speech.
+const turnWindow = args.includes('--turn-window');
 const key = process.env.HARVEST_API_KEY || readKey();
 if (!key) {
   console.error('No key. Set HARVEST_API_KEY or write {"api_key":"hvst_live_..."} to ~/.harvest/config.json');
@@ -251,11 +255,15 @@ ws.onmessage = (m) => {
   if (type === 'meeting.active_speaker' && data.id == null && heldShort && Date.now() - heldShort.at < HOLD_SHORT_MS) {
     const cmd = heldShort.cmd; heldShort = null; sendCmd({ ...cmd, _retried: true });
   }
-  if (type === 'transcript.final' && !data.is_self) {
+  if (type === 'transcript.final' && !data.is_self && !turnWindow) {
     // One user.message per turn: finals separated by less than --vad-timeout are one message.
     pending.push({ speaker: data.speaker, text: data.text });
     clearTimeout(mergeTimer);
     mergeTimer = setTimeout(flushUserMessage, vadTimeoutMs);
+  }
+  if (type === 'transcript.window' && turnWindow) {
+    pending = (data.lines || []).map((l) => ({ speaker: l.speaker, text: l.text }));
+    flushUserMessage();
   }
   if (type === 'meeting.participant_joined' && !greeted) {
     greeted = true;
