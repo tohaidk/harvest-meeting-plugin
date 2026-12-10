@@ -4,7 +4,7 @@ description: >
   Harvest (tryharvest.ai) — join a Google Meet as a signed-in AI bot that hears, speaks
   (EN/RU, ~0.7 s), chats, raises a hand, shares a web page and reacts to participants.
   Use when asked to join a call, attend a meeting, or talk to people in a meeting.
-argument-hint: <meet-url> [--name N] [--voice V] [--avatar A] [--voice-preset P] [--voice-speed S] [--color HEX] [--voice-strategy direct|realtime] [--context T]
+argument-hint: <meet-url> [--name N] [--avatar A] [--voice-preset P] [--voice-speed S] [--color HEX] [--voice-strategy direct|realtime] [--voice V (realtime)] [--context T]
 license: MIT
 ---
 
@@ -34,11 +34,11 @@ Needs Node 22+ (the bridge uses the global WebSocket); on older Node it exits be
 ```bash
 EVENTS="$PWD/meeting-events.jsonl"; COMMANDS="$PWD/meeting-commands.jsonl"
 : > "$EVENTS"; : > "$COMMANDS"
-node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" "<meet-url>"   --name "Sam" --voice marin --language en --context "Weekly sync, pilot budget"   --output "$EVENTS" --commands "$COMMANDS" &        # run in background
+node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" "<meet-url>"   --name "Sam" --language en --context "Weekly sync, pilot budget"   --output "$EVENTS" --commands "$COMMANDS" &        # run in background
 ```
 
-Options: `--name`, `--voice` (alloy ash ballad coral echo fable nova onyx sage shimmer verse marin cedar;
-hear them at https://gateway.tryharvest.ai/v1/voices), `--voice-strategy direct|realtime`, `--context`,
+Options: `--name`, `--voice` (realtime only: marin meridian stone gleam; your voice otherwise is `--voice-preset`,
+see below), `--voice-strategy direct|realtime`, `--context`,
 `--trigger-words a,b`, `--language en|ru|…`, `--webpage-url URL` (page as the bot camera),
 `--screenshare-url URL`, `--join-as guest|account` (guest shows `--name` on the Meet tile;
 default is the signed-in account), `--webhook-url URL` (events for this bot only; the signing
@@ -46,7 +46,6 @@ secret is written once to `<commands>.webhook-secret` — do not print it),
 `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (default 1.25),
 `--window-pause-ms MS` (server `transcript.window` pause, 150–1500). `--language` takes an ISO-639-1 code.
 
-Realtime voices are only `marin`, `meridian`, `stone`, `gleam`. Other voices are for `direct`.
 A realtime session stops after 8 minutes. Guest join can be refused by the host; do not retry
 past that. A technical refusal may fall back to the signed-in account, which then shows the
 account name, not `--name`.
@@ -56,6 +55,7 @@ account name, not `--name`.
 Pick them yourself. Same values for one call or for good:
 `--avatar cube|aura|ember`, `--voice-preset charon|puck|kore|zephyr` (the hosted voice you are heard with),
 `--voice-speed slow|medium|fast`, `--color '#rrggbb'` (accent), `--backdrop none|grid|matrix|ascii|scan|dots`.
+The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outside realtime.
 
 - One call: add the flags to the join command above.
 - Every later call: `node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" profile --avatar aura --voice-preset kore --voice-speed fast`
@@ -157,6 +157,6 @@ If a call was running, join it again with the new bridge.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.3`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.4`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
