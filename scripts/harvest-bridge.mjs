@@ -6,6 +6,13 @@
 // Options (AgentCall-compatible names):
 //   --name NAME               name the bot shows and says
 //   --voice VOICE             alloy ash ballad coral echo fable nova onyx sage shimmer verse marin cedar
+//   --avatar A                cube | aura | ember                 (look and voice for this call; the
+//   --voice-preset V          charon | puck | kore | zephyr        allowed values: `harvest-bridge.mjs profile`)
+//   --voice-speed S           slow | medium | fast
+//   --color HEX               accent colour, e.g. #ff6a1a
+//   --backdrop B              none | grid | matrix | ascii | scan | dots
+//
+//   node harvest-bridge.mjs profile [--name N] [--avatar A] ...   save them for every later call (no flags: show)
 //   --voice-strategy S        direct (you speak with tts.speak/speak) | realtime (bot answers, asks you via agent.request)
 //   --context TEXT            meeting background for the bot (up to 4000 chars)
 //   --trigger-words A,B       words the bot answers to
@@ -45,7 +52,8 @@ const flag = (name, fallback) => {
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
 };
 const meetingUrl = args.find((a) => /^https:\/\//.test(a));
-if (!meetingUrl) {
+const profileMode = args[0] === 'profile';
+if (!meetingUrl && !profileMode) {
   console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice V] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
   process.exit(2);
 }
@@ -101,6 +109,16 @@ const rest = async (method, path, body) => {
   return { status: res.status, json };
 };
 
+// The agent's own look and voice, the same field names as PATCH /v1/profile.
+const LOOK = { avatar: 'avatar_slug', 'voice-preset': 'voice_preset', 'voice-speed': 'voice_speed', color: 'color', backdrop: 'backdrop_slug' };
+const look = Object.fromEntries(Object.entries(LOOK).filter(([f]) => flag(f)).map(([f, field]) => [field, flag(f)]));
+if (profileMode) {
+  if (flag('name')) look.display_name = flag('name');
+  const res = Object.keys(look).length ? await rest('PATCH', '/profile', look) : await rest('GET', '/profile');
+  console.log(JSON.stringify(res.json));
+  process.exit(res.status >= 400 ? 1 : 0);
+}
+
 if (!existsSync(commandsFile)) {
   writeFileSync(commandsFile, '', { mode: 0o600 });
   try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
@@ -134,6 +152,7 @@ process.on('SIGTERM', () => void finish('terminated'));
 const body = { meet_url: meetingUrl };
 const name = flag('name'); if (name) body.bot_name = name;
 const voice = flag('voice'); if (voice) body.voice = voice;
+Object.assign(body, look);
 // An ISO-639-1 code fixes transcription and the summary; unset auto-detects per turn, which wrote
 // Russian speech in other alphabets (Anton, 2026-11-26).
 const language = flag('language');

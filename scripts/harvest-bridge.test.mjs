@@ -144,3 +144,32 @@ test('release: marketplace.json and the skill REST header name the plugin.json v
   assert.equal(JSON.parse(readFileSync(join(root, '.claude-plugin', 'marketplace.json'), 'utf8')).plugins[0].version, CLIENT.split('/')[1]);
   assert.ok(readFileSync(join(root, 'skills', 'harvest-meeting', 'SKILL.md'), 'utf8').includes(`X-Harvest-Client: ${CLIENT}\``));
 });
+
+test('look and voice: flags go on the join; `profile` saves them with PATCH /v1/profile', async () => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => {
+      seen.push([req.method, req.url, raw ? JSON.parse(raw) : null]);
+      res.writeHead(req.method === 'POST' ? 409 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(req.method === 'POST' ? { status: 'failed', reason: 'synthetic' } : { profile: {} }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const api = `http://127.0.0.1:${server.address().port}/v1`;
+  const look = ['--avatar', 'ember', '--voice-preset', 'kore', '--voice-speed', 'fast', '--color', '#ff6a1a', '--backdrop', 'dots'];
+  const fields = { avatar_slug: 'ember', voice_preset: 'kore', voice_speed: 'fast', color: '#ff6a1a', backdrop_slug: 'dots' };
+  const run = (argv) => new Promise((r) => spawn(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), ...argv, '--api', api],
+    { env: { ...process.env, HARVEST_API_KEY: 'k' }, stdio: 'ignore', cwd: mkdtempSync(join(tmpdir(), 'harvest-look-')) }).once('exit', r));
+  try {
+    assert.equal(await run(['https://meet.google.com/abc-defg-hij', ...look]), 1);
+    assert.deepEqual(seen.at(-1), ['POST', '/v1/bots', { meet_url: 'https://meet.google.com/abc-defg-hij', ...fields }]);
+    assert.equal(await run(['profile', '--name', 'Ember', ...look]), 0);
+    assert.deepEqual(seen.at(-1), ['PATCH', '/v1/profile', { ...fields, display_name: 'Ember' }]);
+    assert.equal(await run(['profile']), 0);
+    assert.deepEqual(seen.at(-1), ['GET', '/v1/profile', null]);
+  } finally {
+    server.close();
+  }
+});
