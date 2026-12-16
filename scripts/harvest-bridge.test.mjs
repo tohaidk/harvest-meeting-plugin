@@ -188,6 +188,12 @@ test('--language takes only an ISO-639-1 code', async () => {
   assert.match(b.stderr(), /ISO-639-1/);
 });
 
+test('--languages takes only ISO-639-1 codes', async () => {
+  const b = bridge('http://127.0.0.1:9/v1', ['--languages', 'fa,Farsi']);
+  assert.equal(await b.exited, 2);
+  assert.match(b.stderr(), /ISO-639-1/);
+});
+
 test('release: marketplace.json and the skill REST header name the plugin.json version', () => {
   const root = join(scriptsDir, '..');
   assert.equal(JSON.parse(readFileSync(join(root, '.claude-plugin', 'marketplace.json'), 'utf8')).plugins[0].version, CLIENT.split('/')[1]);

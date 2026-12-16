@@ -17,6 +17,7 @@
 //   --context TEXT            meeting background for the bot (up to 4000 chars)
 //   --trigger-words A,B       words the bot answers to
 //   --language CODE           transcription language (en, ru, ...)
+//   --languages fa,en         every language the call may use, most likely first
 //   --webpage-url URL         show this https page as the bot camera once it is in
 //   --max-duration MIN        leave after this many minutes
 //   --alone-timeout SEC       leave this long after everyone else left
@@ -165,6 +166,9 @@ Object.assign(body, look);
 const language = flag('language');
 if (language && !/^[a-z]{2}$/.test(language)) { console.error('--language takes an ISO-639-1 code, e.g. ru or en'); process.exit(2); }
 if (language) body.language = language;
+const languages = flag('languages')?.split(',').map((code) => code.trim()).filter(Boolean);
+if (languages && !languages.every((code) => /^[a-z]{2}$/.test(code))) { console.error('--languages takes ISO-639-1 codes, e.g. fa,en'); process.exit(2); }
+if (languages?.length) body.languages = languages;
 const context = flag('context'); if (context) body.context = context;
 const triggers = flag('trigger-words'); if (triggers) body.trigger_words = triggers;
 if (flag('voice-strategy') === 'realtime') body.mode = 'realtime';
