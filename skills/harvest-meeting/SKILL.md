@@ -44,7 +44,7 @@ see below), `--voice-strategy direct|realtime`, `--context`,
 default is the signed-in account), `--webhook-url URL` (events for this bot only; the signing
 secret is written once to `<commands>.webhook-secret` — do not print it),
 `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (default 1.25),
-`--window-pause-ms MS` (server `transcript.window` pause, 150–1500). `--language` takes an ISO-639-1 code.
+`--window-pause-ms MS` (server `transcript.window` pause, 150–1500). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 
 A realtime session stops after 8 minutes. Guest join can be refused by the host; do not retry
 past that. A technical refusal may fall back to the signed-in account, which then shows the
@@ -63,6 +63,7 @@ The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outsi
 - Join flags beat the saved profile. The saved profile is the one the user sees in the dashboard; the last save wins.
   A running call keeps its look.
 - Until Harvest enables it, `profile` answers `not_available` and the join flags are ignored.
+- `identity.description` (up to 80 chars) is shown under your name on your Meet tile.
 
 Then watch events with your streaming primitive (Claude Code: Monitor, persistent):
 
@@ -175,6 +176,6 @@ If a call was running, join it again with the new bridge.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.5`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.6`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
