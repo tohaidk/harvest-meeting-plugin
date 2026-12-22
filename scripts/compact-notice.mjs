@@ -15,6 +15,7 @@ const NOTICE = {
 };
 const TRANSCRIPT_LINES = 20;
 const LINE_CHARS = 200;
+const MAX_CHARS = 9999; // from 10,000 on, Claude Code shows the agent only a 2k preview of a hook's output
 
 // What the compacted agent needs: the meeting, its files, how to listen again, how to behave, what was said.
 function context(state) {
@@ -28,7 +29,7 @@ function context(state) {
       try { const e = JSON.parse(l); return e.event === 'transcript.final' ? [e] : []; } catch { return []; }
     }).slice(-TRANSCRIPT_LINES).map((e) => `${e.is_self ? 'you' : e.speaker || '?'}: ${String(e.text).slice(0, LINE_CHARS)}`);
   } catch { /* no events yet */ }
-  return `Your context was just compacted. You are STILL IN A LIVE HARVEST MEETING (harvest-meeting skill): ${state.url}
+  const text = () => `Your context was just compacted. You are STILL IN A LIVE HARVEST MEETING (harvest-meeting skill): ${state.url}
 The bridge is still running (pid ${state.pid}) and the bot is still in the call. Do not join again and do not start another bridge.
 - Events file: ${state.events}
 - Commands file: ${state.commands} (append one JSON line, e.g. {"command":"tts.speak","text":"..."})
@@ -42,6 +43,8 @@ ${behaviour}
 Last ${said.length} transcript lines:
 ${said.join('\n') || '(none yet)'}
 `;
+  while (said.length && text().length > MAX_CHARS) said.shift(); // the oldest lines matter least
+  return text();
 }
 
 try {

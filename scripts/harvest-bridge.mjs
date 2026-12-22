@@ -243,29 +243,38 @@ let turnWaitMs = turnWindow ? NO_WINDOW_YET_MS : vadTimeoutMs;
 let windowSeen = false;
 const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
-const joinedNames = new Set();
+// One person = their tile id; a name only when the event has no id (two people can share a name).
+const personKey = (p) => p.participant_id || p.name;
+const joinedKeys = new Set();
+const snapshotKeys = new Set();
+// Not people to greet: Harvest bodies and third-party notetakers (harvest-bot's isThirdPartyNotetakerName list).
+const BOT_NAME = /^\s*harvest\b|\bnote[ -]?taker\b|\b(?:fathom|otter\.ai|otterpilot|fireflies|read\.ai|tl;dv|meetgeek|sembly|avoma|bluedot)\b/i;
 const greet = (name) => {
-  if (greeted) return;
+  if (greeted || !name || BOT_NAME.test(name)) return;
   greeted = true;
   emit({ event: 'greeting.prompt', name, hint: 'Someone joined. Greet once, briefly, if it fits.' });
 };
 // The body announces the people already in the call ~2 s after admission, before this stream opens
-// (it opens at 'active', ~10 s later), so those joins never reach it. Read the roster once on open and
-// report each person not announced live as participant.joined {snapshot: true}. Names only: Meet's
-// roster has no ids. Best effort: a refused read (bot speaking, roster unreadable) leaves the live events.
-async function participantSnapshot() {
-  let r;
-  try { r = await rest('POST', `/sessions/${botId}/participants`, {}); } catch { return; }
-  const people = Array.isArray(r.json?.participants) ? r.json.participants.filter((p) => p && !p.is_self && p.name) : [];
+// (it opens at 'active', ~10 s later), so those joins never reach it. The gateway sends who is there
+// (the body's video tiles, no UI action) once on open: each person not announced live is reported as
+// participant.joined {snapshot: true}.
+function reportSnapshot(participants) {
+  if (!Array.isArray(participants)) return;
+  const people = participants.filter((p) => p && !p.is_self && p.name);
+  // Someone who left while the stream was down: forget them, so their rejoin is reported.
+  const here = new Set(people.map(personKey));
+  for (const keys of [joinedKeys, snapshotKeys]) for (const key of keys) if (!here.has(key)) keys.delete(key);
   for (const p of people) {
-    if (joinedNames.has(p.name)) continue;
-    joinedNames.add(p.name);
-    emit({ event: 'participant.joined', name: p.name, snapshot: true });
+    const key = personKey(p);
+    if (joinedKeys.has(key)) continue;
+    joinedKeys.add(key);
+    snapshotKeys.add(key);
+    emit({ event: 'participant.joined', participant_id: p.participant_id, name: p.name, snapshot: true });
   }
-  if (people.length) greet(people[0].name);
+  for (const p of people) greet(p.name);
 }
-const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: first speak an acknowledgment of at most '
-  + '6 words in their language, then work. If you can answer at once, just answer.';
+const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: at once, before thinking, speak a '
+  + '1-3 word acknowledgment in their language, then work. If you can answer at once, just answer.';
 // One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
 // SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
 // so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
@@ -323,6 +332,11 @@ const onMessage = (m) => {
     if (SPEAK.has(data.command)) speakResult(data);
     return;
   }
+  if (type === 'meeting.participant_snapshot') { reportSnapshot(data.participants); return; }
+  // A person who leaves and comes back is reported again.
+  if (type === 'meeting.participant_left' && personKey(data)) { joinedKeys.delete(personKey(data)); snapshotKeys.delete(personKey(data)); }
+  // The snapshot already reported this person: the body's own join for them is a repeat.
+  if (type === 'meeting.participant_joined' && !data.is_self && snapshotKeys.has(personKey(data))) return;
   // `data` may carry its own `event` field (participant joined/left); the stream type wins.
   emit({ ...data, event: RENAME[type] || type });
   // The room went quiet: a short line held back while someone talked (a greeting) plays now.
@@ -346,7 +360,7 @@ const onMessage = (m) => {
     flushUserMessage();
   }
   if (type === 'meeting.participant_joined' && !data.is_self) {
-    if (data.name) joinedNames.add(data.name);
+    if (personKey(data)) joinedKeys.add(personKey(data));
     greet(data.name);
   }
   if (type === 'session.ended') void finish(data.reason || 'session_ended');
@@ -374,7 +388,6 @@ function openStream() {
         hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
     }
     opened = true;
-    void participantSnapshot();
   };
   ws.onclose = (e) => drop(e);
   function drop({ code, reason }) {
