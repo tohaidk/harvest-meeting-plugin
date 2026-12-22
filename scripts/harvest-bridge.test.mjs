@@ -300,3 +300,20 @@ test('roster unreadable on open: no snapshot events; the first live join still g
     b.child.kill(); g.server.close();
   }
 });
+
+test('speak results carry the not-heard guidance: superseded = answer both now; stale = resend only when addressed again', async () => {
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type !== 'speak') return;
+    send({ type: 'result', command: cmd.type, status: 'rejected', reason: cmd.text === 'first' ? 'superseded' : 'stale' });
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'first' }) + '\n');
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'second' }) + '\n');
+    await wait(() => b.events().filter((e) => e.event === 'command.error').length >= 2);
+    const [sup, stale] = b.events().filter((e) => e.event === 'command.error');
+    assert.match(sup.guidance, /^Rejected as superseded: answer its question together with the newer line/);
+    assert.match(stale.guidance, /only when you are addressed again, at most once/);
+  } finally { b.child.kill(); g.server.close(); }
+});

@@ -86,12 +86,12 @@ tell the user to admit the bot from the lobby.
 ```bash
 echo '{"command":"tts.speak","text":"Hi, I am here."}' >> "$COMMANDS"
 echo '{"command":"send_chat","text":"https://example.com/notes"}' >> "$COMMANDS"
-echo '{"command":"raise_hand"}' >> "$COMMANDS"
+echo '{"command":"raise-hand"}' >> "$COMMANDS"
 echo '{"command":"screenshare.start","url":"https://example.com/slides"}' >> "$COMMANDS"
 echo '{"command":"leave"}' >> "$COMMANDS"
 ```
 
-Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`/`chat`, `raise_hand`,
+Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`/`chat`, `raise-hand`/`raise_hand`,
 `lower-hand`, `reaction` (`emoji`), `interrupt`/`audio.clear`, `participants`, `screenshot.take`,
 `screenshare.start|swap|stop`, `camera-page` (`url` or `null`), `tasks.set` (`tasks`), `set_state`
 (`state`), `mic` (`action`: on|off|toggle), `inject.natural`, `admit-waiting`, `leave`.
@@ -137,17 +137,22 @@ Learned from real calls. These rules win over anything longer in this file.
   your first command is one `speak` of at most 6 words ("Let me check." / «Сейчас посмотрю.»), then the work,
   then the answer. A question you can answer at once gets the answer, no ack. No stalling fillers
   ("Hmm, let me think", «Хм, надо подумать», «Ага», "Give me a bit"), and no second "Yes?" / «Да?» after
-  Harvest already said it.
+  Harvest already said it. With `--voice-strategy realtime` the bot speaks for itself: answer `agent.request`
+  with `inject.natural`, no ack.
 - **Short.** At most 2 short sentences (about 25 words) unless someone asks for detail. One point per reply:
   no lists, recaps or tool narration out loud.
-- **Answer what is addressed to you, nothing else.** Addressed: your name, any line in a one-on-one call, or a
-  follow-up to what you just said, from anyone ("And how do you measure that?"). Not addressed: a line addressed
+- **Answer what is addressed to you, nothing else.** Addressed: your name, or a follow-up to what you just said,
+  from anyone ("And how do you measure that?"). In a one-on-one call a question or request is for you without
+  your name. Not addressed: a line addressed
   to someone else by name, or one that goes on with the people's own talk («Что-то ещё думаешь?» … «Дима.»).
   Answer once per `user.message`, the latest thing said to you; never answer the same question twice.
-- **A dropped reply.** After `speak.deferred`, or a speak result rejected as `superseded`, `floor_timeout` or
-  `stale`: nobody heard that reply. Say it again only when you are addressed again («Клод, ответь», «ты
-  проверил?»), at most once, shorter and together with anything new; otherwise drop it. Never resend a line
-  after "stop" / «хватит». A line someone interrupted was partly heard: answer what they said next.
+- **A line that played was heard; never say it again.**
+- **Rejected as superseded** (`command.error`, reason `superseded`): answer its question together with the newer
+  line, in one short reply now.
+- **A dropped reply.** After `speak.deferred`, or a speak that failed or was rejected as `floor_timeout` or
+  `stale`: nobody heard that reply. Say it again only when you are addressed again («Клод, ответь»), at most
+  once, shorter and together with anything new; otherwise drop it. Never resend a line after "stop" / «хватит».
+  A line someone interrupted was partly heard: answer what they said next.
 - **Group calls: raise your hand** (once) when you have something worth adding while others talk; speak when
   invited, then lower it (`{"command":"lower-hand"}`). A direct question needs no hand.
 - **"Look up" / "check" / «посмотри» / «проверь» means really check**: use a tool (web, file, your main
@@ -158,8 +163,9 @@ Learned from real calls. These rules win over anything longer in this file.
 - **Leave only after the person finishes.** On "you can go" / «можешь выходить», wait until they stop
   talking, say a goodbye of at most 5 words, then leave.
 - **Stay responsive: delegate long work.** The session that talks must keep listening. Anything longer than
-  one quick tool call runs elsewhere: ack, hand it off, keep watching events, and say the result in one line
-  when it arrives.
+  one quick tool call runs elsewhere: ack, hand it off, keep watching events, and say the result once, in one
+  line, when it arrives. If they then ask for it, it was heard: say «Да, как сказал» / "Yes, as I said" and do
+  not repeat it.
   - Claude Code: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
     the context it needs, and "answer in at most 2 sentences, with the source". If you run the call as a
     fork of your main session, send the job to the main session with `SendMessage` instead.

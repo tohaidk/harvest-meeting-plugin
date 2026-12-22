@@ -32,7 +32,7 @@
 // user.message, greeting.prompt, participant.joined, participant.left, chat.received, active_speaker,
 // agent.request, command.ack, command.error, speak.held, speak.deferred, client.outdated, call.ended,
 // plus raw stream events.
-// Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise_hand,
+// Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise-hand, lower-hand,
 // screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
 // Local files (the bridge uploads them; the bytes never pass through the model): share-image {path},
 // share-video {path}, share-slides {paths: [...]} (images in order, or one PDF); then next-slide,
@@ -256,11 +256,16 @@ async function participantSnapshot() {
 }
 const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: first speak an acknowledgment of at most '
   + '6 words in their language, then work. If you can answer at once, just answer.';
-// One policy for a reply nobody heard, word for word the same in SKILL.md and the Harvest gateway (TranscriptWindow
-// NOT_HEARD_RULE): resend only when addressed again, at most once, so a busy room cannot loop
-// resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts, none resent).
+// One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
+// SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
+// so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
+// none resent). superseded is its own rule: the asker already said more, so answer both now.
 const NOT_HEARD_RULE = 'Nobody heard that reply. Say it again only when you are addressed again, at most once, '
   + 'shorter and together with anything new; otherwise drop it.';
+const SUPERSEDED_RULE = 'Rejected as superseded: answer its question together with the newer line, in one short reply now.';
+// What the agent should do about a speak that did not play; floor_timeout gets speak.held / speak.deferred instead.
+const speakGuidance = (r) => r.reason === 'superseded' ? SUPERSEDED_RULE
+  : r.status === 'failed' || r.reason === 'stale' ? `Not played. ${NOT_HEARD_RULE}` : undefined;
 const flushUserMessage = () => {
   if (!pending.length) return;
   // The rule rides in the envelope (Vadym's idea, 2026-11-17): an LLM client reads files and thinks
@@ -278,7 +283,8 @@ ws.onmessage = (m) => {
   try { e = JSON.parse(String(m.data)); } catch { return; }
   const { type, ...data } = e;
   if (type === 'result') {
-    emit({ ...data, event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
+    const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
+    emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
     if (SPEAK.has(data.command)) retryOnce(sentSpeaks.shift(), data);
     return;
   }
