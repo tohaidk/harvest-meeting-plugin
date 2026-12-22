@@ -590,6 +590,27 @@ test('people already in the call: one roster read on stream open reports them as
   }
 });
 
+test('snapshot: greets the first person, not a notetaker or a Harvest body; a live repeat is dropped; a rejoin after leaving reports', async () => {
+  const g = await gateway((req) => (req.url.endsWith('/participants')
+    ? [200, { status: 'completed', count: 4, participants: [{ name: 'Fathom Notetaker', is_self: false }, { name: 'Harvest Notes', is_self: false }, { name: 'Anton', is_self: false }, { name: 'Vadym', is_self: false }] }]
+    : joined(req)));
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'greeting.prompt'));
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Anton', is_self: false });
+    g.seen.send({ type: 'meeting.participant_left', event: 'left', name: 'Vadym', is_self: false });
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Vadym', is_self: false });
+    await wait(() => b.events().filter((e) => e.name === 'Vadym').length >= 3);
+    const ev = b.events();
+    assert.deepEqual(ev.filter((e) => e.event === 'greeting.prompt').map((e) => e.name), ['Anton']);
+    assert.deepEqual(ev.filter((e) => e.event === 'participant.joined').map((e) => [e.name, e.snapshot ?? false]),
+      [['Fathom Notetaker', true], ['Harvest Notes', true], ['Anton', true], ['Vadym', true], ['Vadym', false]]);
+    assert.deepEqual(ev.filter((e) => e.event === 'participant.left').map((e) => e.name), ['Vadym']);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
 test('roster unreadable on open: no snapshot events; the first live join still greets; the bot\'s own join does not', async () => {
   const g = await gateway((req) => (req.url.endsWith('/participants') ? [200, { status: 'rejected', reason: 'bot_speaking' }] : joined(req)));
   const b = bridge(g.api);

@@ -244,8 +244,11 @@ let windowSeen = false;
 const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
 const joinedNames = new Set();
+const snapshotNames = new Set();
+// Not people to greet: Harvest bodies and third-party notetakers (harvest-bot's isThirdPartyNotetakerName list).
+const BOT_NAME = /^\s*harvest\b|\bnote[ -]?taker\b|\b(?:fathom|otter\.ai|otterpilot|fireflies|read\.ai|tl;dv|meetgeek|sembly|avoma|bluedot)\b/i;
 const greet = (name) => {
-  if (greeted) return;
+  if (greeted || !name || BOT_NAME.test(name)) return;
   greeted = true;
   emit({ event: 'greeting.prompt', name, hint: 'Someone joined. Greet once, briefly, if it fits.' });
 };
@@ -260,9 +263,10 @@ async function participantSnapshot() {
   for (const p of people) {
     if (joinedNames.has(p.name)) continue;
     joinedNames.add(p.name);
+    snapshotNames.add(p.name);
     emit({ event: 'participant.joined', name: p.name, snapshot: true });
   }
-  if (people.length) greet(people[0].name);
+  for (const p of people) greet(p.name);
 }
 const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: first speak an acknowledgment of at most '
   + '6 words in their language, then work. If you can answer at once, just answer.';
@@ -323,6 +327,10 @@ const onMessage = (m) => {
     if (SPEAK.has(data.command)) speakResult(data);
     return;
   }
+  // A person who leaves and comes back is reported again.
+  if (type === 'meeting.participant_left' && data.name) { joinedNames.delete(data.name); snapshotNames.delete(data.name); }
+  // The roster read on open already reported this person: the body's own join for them is a repeat.
+  if (type === 'meeting.participant_joined' && !data.is_self && snapshotNames.has(data.name)) return;
   // `data` may carry its own `event` field (participant joined/left); the stream type wins.
   emit({ ...data, event: RENAME[type] || type });
   // The room went quiet: a short line held back while someone talked (a greeting) plays now.
