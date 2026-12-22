@@ -34,7 +34,7 @@
 // call.ended,
 // plus raw stream events.
 // Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise-hand, lower-hand,
-// screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
+// screenshare.start {url}, update-job {job_id, state} (speak takes job {id, state: start|done, eta_s}), tasks.set, set_state, mic {action}, inject.natural, leave, ...
 // Local files (the bridge uploads them; the bytes never pass through the model): share-image {path},
 // share-video {path}, share-slides {paths: [...]} (images in order, or one PDF); then next-slide,
 // prev-slide, goto-slide {slide}, video-play, video-pause, video-restart, stop-share.
