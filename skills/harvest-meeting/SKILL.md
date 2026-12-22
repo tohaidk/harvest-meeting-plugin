@@ -132,6 +132,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 
 Learned from real calls. These rules win over anything longer in this file.
 
+- **Only a `speak` command is heard.** An answer you only write as text in your own turn reaches nobody.
 - **Ack first, then work.** When a `user.message` for you needs a lookup, a tool, or more than a few seconds,
   your first command is one `speak` of at most 6 words ("Let me check." / «Сейчас посмотрю.»), then the work,
   then the answer. A question you can answer at once gets the answer, no ack. No stalling fillers
