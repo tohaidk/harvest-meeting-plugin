@@ -20,7 +20,7 @@ const LINE_CHARS = 200;
 function context(state) {
   const skill = readFileSync(new URL('../skills/harvest-meeting/SKILL.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n'); // git on Windows checks out CRLF
   const behaviour = skill.match(/^## Behaviour\n([\s\S]*?)(?=^## )/m)?.[1].trim() ?? '';
-  const monitor = (skill.match(/^tail -n 0 -f "\$EVENTS".*$/m)?.[0] ?? '').replace('"$EVENTS"', JSON.stringify(state.events));
+  const monitor = (skill.match(/^tail -n 0 .*"\$EVENTS".*$/m)?.[0] ?? '').replace('"$EVENTS"', JSON.stringify(state.events));
   let said = [];
   try {
     // ponytail: reads the whole events file; read only its tail if hours-long calls make this slow.

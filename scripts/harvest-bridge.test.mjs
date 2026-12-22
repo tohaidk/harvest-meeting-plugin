@@ -386,7 +386,7 @@ test('look and voice: flags go on the join; `profile` saves them with PATCH /v1/
   }
 });
 
-test('user.message: --vad-timeout timer by default; --turn-window takes the server window instead (HAR-594)', async () => {
+test('user.message: the server window by default; --vad-timeout alone keeps the timer (HAR-594)', async () => {
   const g = await gateway(joined);
   const final = { type: 'transcript.final', seq: 1, speaker: 'Vadym', text: 'Сколько стоит?', is_self: false };
   const window = { type: 'transcript.window', reason: 'pause', lines: [{ seq: 1, speaker: 'Vadym', text: 'Сколько стоит?' }] };
@@ -399,18 +399,48 @@ test('user.message: --vad-timeout timer by default; --turn-window takes the serv
     await new Promise((r) => setTimeout(r, 400));
     assert.deepEqual(said(timer).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит?']]); // the window is not a second turn
   } finally { timer.child.kill(); }
-  const windowed = bridge(g.api, ['--vad-timeout', '0.2', '--turn-window']);
+  const windowed = bridge(g.api);
   try {
     await wait(() => windowed.events().some((e) => e.event === 'call.bot_ready'));
     g.seen.send(final);
-    await new Promise((r) => setTimeout(r, 600));
-    assert.equal(said(windowed).length, 0); // no timer turn on the final
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(said(windowed).length, 0); // no 1.25 s timer turn on the final
     g.seen.send({ ...window, lines: [...window.lines, { seq: 2, speaker: 'Vadym', text: 'В месяц.' }] });
     await wait(() => said(windowed).length > 0);
     assert.deepEqual(said(windowed).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит? В месяц.']]);
     assert.match(said(windowed)[0].hint, /acknowledgment/);
     assert.match(said(windowed)[0].hint, /If you can answer at once, just answer/); // NY call 2026-12-21: no ack before an instant answer
   } finally { windowed.child.kill(); g.server.close(); }
+});
+
+test('user.message without a window: said after 4 s, then on the --vad-timeout timer; a late window adds only new lines; a held window is not cut short, a lost one is said', async () => {
+  const g = await gateway(joined);
+  const line = (seq) => ({ seq, speaker: 'Vadym', text: `line ${seq}.` });
+  const final = (seq) => g.seen.send({ type: 'transcript.final', is_self: false, ...line(seq) });
+  const window = (...seqs) => g.seen.send({ type: 'transcript.window', reason: 'pause', lines: seqs.map(line) });
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const b = bridge(g.api, ['--turn-window', '--vad-timeout', '0.2']);
+  const said = () => b.events().filter((e) => e.event === 'user.message').map((e) => e.text);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    final(1);
+    await pause(3000);
+    assert.deepEqual(said(), []); // the server may still hold its window
+    await wait(() => said().length === 1);
+    final(2);
+    await pause(1000);
+    assert.deepEqual(said(), ['line 1.', 'line 2.']); // no window so far: the short timer
+    window(1, 2); // late: all of it was said
+    final(3); window(3);
+    await wait(() => said().length === 3);
+    final(4);
+    await pause(5000);
+    assert.deepEqual(said(), ['line 1.', 'line 2.', 'line 3.']); // windows work here: 4 is held, not lost
+    for (let i = 0; i < 140 && said().length < 4; i++) await pause(100);
+    window(4, 5);
+    await wait(() => said().length === 5);
+    assert.deepEqual(said(), ['line 1.', 'line 2.', 'line 3.', 'line 4.', 'line 5.']);
+  } finally { b.child.kill(); g.server.close(); }
 });
 
 test('people already in the call: one roster read on stream open reports them as participant.joined {snapshot} and greets once', async () => {

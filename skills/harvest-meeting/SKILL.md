@@ -43,7 +43,8 @@ see below), `--voice-strategy direct|realtime`, `--context`,
 `--screenshare-url URL`, `--join-as guest|account` (guest shows `--name` on the Meet tile;
 default is the signed-in account), `--webhook-url URL` (events for this bot only; the signing
 secret is written once to `<commands>.webhook-secret` — do not print it),
-`--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (default 1.25),
+`--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
+instead of the server's `transcript.window`; slower, not needed),
 `--window-pause-ms MS` (server `transcript.window` pause, 150–1500). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 
 A realtime session stops after 8 minutes. Guest join can be refused by the host; do not retry
@@ -68,10 +69,11 @@ The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outsi
 Then watch events with your streaming primitive (Claude Code: Monitor, persistent):
 
 ```bash
-tail -n 0 -f "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|client\.outdated|command\.error|stream\.error)"'
+tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|client\.outdated|command\.error|stream\.error)"'
 ```
 
-`--line-buffered` is required. Joining takes 60–120 s. If you see `call.bot_waiting_room`,
+`--line-buffered` is required. `-s 0.1` makes GNU tail (Linux, Git Bash) check every 0.1 s, not every second;
+macOS tail has no `-s` and needs none, so the command leaves it out there. Joining takes 60–120 s. If you see `call.bot_waiting_room`,
 tell the user to admit the bot from the lobby.
 
 ## Strategies

@@ -65,7 +65,7 @@ test('after compaction SessionStart gives the agent the meeting; other sources a
   const r = hook({ hook_event_name: 'SessionStart', session_id: 's3', source: 'compact' });
   assert.equal(r.status, 0);
   for (const want of [URL_, `pid ${b.child.pid}`, b.events, b.commands, 'Do not join again', 'Answer once per `user.message`',
-    `tail -n 0 -f ${JSON.stringify(b.events)} | grep --line-buffered`, 'Last 20 transcript lines', `you: ${'x'.repeat(200)}\n`,
+    `tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") ${JSON.stringify(b.events)} | grep --line-buffered`, 'Last 20 transcript lines', `you: ${'x'.repeat(200)}\n`,
     'Anton: line 7\n', 'Anton: line 25\n']) {
     assert.ok(r.stdout.includes(want), `missing: ${want}`);
   }
