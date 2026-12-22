@@ -32,7 +32,7 @@
 // user.message, greeting.prompt, participant.joined, participant.left, chat.received, active_speaker,
 // agent.request, command.ack, command.error, speak.held, speak.deferred, client.outdated, call.ended,
 // plus raw stream events.
-// Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise_hand,
+// Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise-hand, lower-hand,
 // screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
 // Local files (the bridge uploads them; the bytes never pass through the model): share-image {path},
 // share-video {path}, share-slides {paths: [...]} (images in order, or one PDF); then next-slide,
@@ -254,12 +254,26 @@ async function participantSnapshot() {
   }
   if (people.length) greet(people[0].name);
 }
+const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: first speak an acknowledgment of at most '
+  + '6 words in their language, then work. If you can answer at once, just answer.';
+// One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
+// SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
+// so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
+// none resent). superseded is its own rule: the asker already said more, so answer both now.
+const NOT_HEARD_RULE = 'Nobody heard that reply. Say it again only when you are addressed again, at most once, '
+  + 'shorter and together with anything new; otherwise drop it.';
+const SUPERSEDED_RULE = 'Rejected as superseded: answer its question together with the newer line, in one short reply now. ' +
+  'If you already answered the newer line, drop the rejected reply — say nothing more.';
+// What the agent should do about a speak that did not play; floor_timeout gets speak.held / speak.deferred instead.
+const speakGuidance = (r) => r.reason === 'superseded' ? SUPERSEDED_RULE
+  : r.status === 'failed' || r.reason === 'stale' ? `Not played. ${NOT_HEARD_RULE}` : undefined;
 const flushUserMessage = () => {
   if (!pending.length) return;
   // The rule rides in the envelope (Vadym's idea, 2026-11-17): an LLM client reads files and thinks
-  // before it answers, and the person hears silence. A short spoken ack first, then the work.
+  // before it answers, and the person hears silence. A short spoken ack first, then the work, but only when there
+  // is work: an answer it can give at once needs no ack (SKILL.md "Ack first, then work", NY call 2026-12-21).
   emit({ event: 'user.message', speaker: pending[0].speaker, text: pending.map((p) => p.text).join(' '),
-    hint: 'If this is for you: first speak a 1-3 word acknowledgment in their language, then work on the answer.' });
+    hint: ACK_HINT });
   pending = [];
 };
 const windowPauseMs = flag('window-pause-ms');
@@ -270,7 +284,8 @@ ws.onmessage = (m) => {
   try { e = JSON.parse(String(m.data)); } catch { return; }
   const { type, ...data } = e;
   if (type === 'result') {
-    emit({ ...data, event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
+    const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
+    emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
     if (SPEAK.has(data.command)) retryOnce(sentSpeaks.shift(), data);
     return;
   }
@@ -337,7 +352,7 @@ function retryOnce(cmd, result) {
   if (result.reason === 'queued_hand_raised' || result.reason === 'floor_timeout') {
     if (cmd.text?.length <= HOLD_SHORT_CHARS) { heldShort = { cmd, at: Date.now() }; emit({ event: 'speak.held', text: cmd.text }); return; }
     emit({ event: 'speak.deferred', reason: 'someone_talking', text: cmd.text,
-      guidance: 'Not played: someone is talking. If you still have something worth adding, send {"type":"raise-hand"} once and speak when invited; otherwise drop it.' });
+      guidance: `Not played: someone is talking. ${NOT_HEARD_RULE}` });
     return;
   }
   if (result.reason !== 'post_interrupt_cooldown') return;

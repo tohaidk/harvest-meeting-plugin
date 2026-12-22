@@ -97,6 +97,8 @@ test('speak: short line held while people talk plays when quiet; long text is sp
     const ev = b.events();
     assert.equal(ev.filter((e) => e.event === 'speak.held').length, 1);
     assert.equal(ev.filter((e) => e.event === 'speak.deferred').length, chunks.length);
+    // One not-heard policy with the skill and the gateway: resend only when addressed again, at most once.
+    assert.ok(ev.filter((e) => e.event === 'speak.deferred').every((e) => /only when you are addressed again, at most once/.test(e.guidance)));
     assert.equal(ev.find((e) => e.name === 'Vadym')?.event, 'participant.joined');
     assert.ok(g.seen.http.length >= 2 && [...g.seen.http, ...g.seen.ws].every((h) => h === CLIENT), JSON.stringify(g.seen));
     assert.equal(g.seen.ws.length, 1);
@@ -253,6 +255,7 @@ test('user.message: --vad-timeout timer by default; --turn-window takes the serv
     await wait(() => said(windowed).length > 0);
     assert.deepEqual(said(windowed).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит? В месяц.']]);
     assert.match(said(windowed)[0].hint, /acknowledgment/);
+    assert.match(said(windowed)[0].hint, /If you can answer at once, just answer/); // NY call 2026-12-21: no ack before an instant answer
   } finally { windowed.child.kill(); g.server.close(); }
 });
 
@@ -296,4 +299,22 @@ test('roster unreadable on open: no snapshot events; the first live join still g
   } finally {
     b.child.kill(); g.server.close();
   }
+});
+
+test('speak results carry the not-heard guidance: superseded = answer both now; stale = resend only when addressed again', async () => {
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type !== 'speak') return;
+    send({ type: 'result', command: cmd.type, status: 'rejected', reason: cmd.text === 'first' ? 'superseded' : 'stale' });
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'first' }) + '\n');
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'second' }) + '\n');
+    await wait(() => b.events().filter((e) => e.event === 'command.error').length >= 2);
+    const [sup, stale] = b.events().filter((e) => e.event === 'command.error');
+    assert.match(sup.guidance, /^Rejected as superseded: answer its question together with the newer line/);
+    assert.match(sup.guidance, /If you already answered the newer line, drop the rejected reply — say nothing more\.$/);
+    assert.match(stale.guidance, /only when you are addressed again, at most once/);
+  } finally { b.child.kill(); g.server.close(); }
 });
