@@ -111,7 +111,7 @@ echo '{"command":"update-job","job_id":"j1","state":"cancelled"}' >> "$COMMANDS"
 `command.ack` with `held_hand_raised` means the line waits: do not resend it. Later a `job.result` event says how it ended:
 `{"event":"job.result","job_id":"j1","say_id":"...","status":"completed"}`. `rejected` with `reason` `hand_expired`,
 `room_speaking` or `superseded` means nobody heard it: keep it and say it when someone asks. `job_cancelled` is your own
-`update-job`, which drops a result that still waits; `job_not_open` means nothing was left to drop. At most 3 open jobs. Where the gateway does
+`update-job`, which drops a result that still waits; `job_not_open` means nothing was left to drop; `already_playing` that the result had started and is heard. At most 3 open jobs. Where the gateway does
 not offer jobs yet, `job` is ignored and `update-job` gives `command.error`: carry on without it.
 
 Show a local file (where the gateway offers it; otherwise `command.error` with `not_available`). The bridge uploads
