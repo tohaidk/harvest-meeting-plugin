@@ -253,18 +253,16 @@ const greet = (name) => {
   emit({ event: 'greeting.prompt', name, hint: 'Someone joined. Greet once, briefly, if it fits.' });
 };
 // The body announces the people already in the call ~2 s after admission, before this stream opens
-// (it opens at 'active', ~10 s later), so those joins never reach it. Read the roster once on open and
-// report each person not announced live as participant.joined {snapshot: true}. Names only: Meet's
-// roster has no ids. Best effort: a refused read (bot speaking, roster unreadable) leaves the live events.
-async function participantSnapshot() {
-  let r;
-  try { r = await rest('POST', `/sessions/${botId}/participants`, {}); } catch { return; }
-  const people = Array.isArray(r.json?.participants) ? r.json.participants.filter((p) => p && !p.is_self && p.name) : [];
+// (it opens at 'active', ~10 s later), so those joins never reach it. The gateway sends who is there
+// (the body's video tiles, no UI action) once on open: each person not announced live is reported as
+// participant.joined {snapshot: true}.
+function reportSnapshot(participants) {
+  const people = Array.isArray(participants) ? participants.filter((p) => p && !p.is_self && p.name) : [];
   for (const p of people) {
     if (joinedNames.has(p.name)) continue;
     joinedNames.add(p.name);
     snapshotNames.add(p.name);
-    emit({ event: 'participant.joined', name: p.name, snapshot: true });
+    emit({ event: 'participant.joined', participant_id: p.participant_id, name: p.name, snapshot: true });
   }
   for (const p of people) greet(p.name);
 }
@@ -327,6 +325,7 @@ const onMessage = (m) => {
     if (SPEAK.has(data.command)) speakResult(data);
     return;
   }
+  if (type === 'meeting.participant_snapshot') { reportSnapshot(data.participants); return; }
   // A person who leaves and comes back is reported again.
   if (type === 'meeting.participant_left' && data.name) { joinedNames.delete(data.name); snapshotNames.delete(data.name); }
   // The roster read on open already reported this person: the body's own join for them is a repeat.
@@ -382,7 +381,6 @@ function openStream() {
         hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
     }
     opened = true;
-    void participantSnapshot();
   };
   ws.onclose = (e) => drop(e);
   function drop({ code, reason }) {
