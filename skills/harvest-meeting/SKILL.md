@@ -164,8 +164,8 @@ Learned from real calls. These rules win over anything longer in this file.
   talking, say a goodbye of at most 5 words, then leave.
 - **Stay responsive: delegate long work.** The session that talks must keep listening. Anything longer than
   one quick tool call runs elsewhere: ack, hand it off, keep watching events, and say the result once, in one
-  line, when it arrives. If they then ask for it, it was heard: say «Да, как сказал» / "Yes, as I said" and do
-  not repeat it.
+  line, when it arrives. If they ask for it after it played, it was heard: say only «Да, как сказал» / "Yes,
+  as I said", nothing more; a question asked before it played was answered by it.
   - Claude Code: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
     the context it needs, and "answer in at most 2 sentences, with the source". If you run the call as a
     fork of your main session, send the job to the main session with `SendMessage` instead.
