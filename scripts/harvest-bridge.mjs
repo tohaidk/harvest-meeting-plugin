@@ -30,7 +30,8 @@
 //
 // Events have an "event" field: call.created, call.bot_waiting_room, call.bot_ready, transcript.final,
 // user.message, greeting.prompt, participant.joined, participant.left, chat.received, active_speaker,
-// agent.request, command.ack, command.error, speak.held, speak.deferred, client.outdated, call.ended,
+// agent.request, command.ack, command.error, speak.held, speak.deferred, speak.dropped, client.outdated,
+// call.ended,
 // plus raw stream events.
 // Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise-hand, lower-hand,
 // screenshare.start {url}, tasks.set, set_state, mic {action}, inject.natural, leave, ...
@@ -286,14 +287,14 @@ ws.onmessage = (m) => {
   if (type === 'result') {
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
     emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
-    if (SPEAK.has(data.command)) retryOnce(sentSpeaks.shift(), data);
+    if (SPEAK.has(data.command)) speakResult(data);
     return;
   }
   // `data` may carry its own `event` field (participant joined/left); the stream type wins.
   emit({ ...data, event: RENAME[type] || type });
   // The room went quiet: a short line held back while someone talked (a greeting) plays now.
   if (type === 'meeting.active_speaker' && data.id == null && heldShort && Date.now() - heldShort.at < HOLD_SHORT_MS) {
-    const cmd = heldShort.cmd; heldShort = null; sendCmd({ ...cmd, _retried: true });
+    const cmd = heldShort.cmd; heldShort = null; sendSpeak({ ...cmd, _retried: true });
   }
   if (type === 'transcript.final' && !data.is_self && !turnWindow) {
     // One user.message per turn: finals separated by less than --vad-timeout are one message.
@@ -337,26 +338,107 @@ function speakChunks(text) {
 // Someone is talking (floor_timeout / queued_hand_raised): the line is not queued behind them. A short
 // line (a greeting) is held and plays once the room is quiet; a longer one is dropped with speak.deferred
 // and the agent decides by context whether to raise its hand; the bridge never raises it (Anton, 2026-11-25).
-// Right after a cut (post_interrupt_cooldown) the line is sent once more. A line a human interrupted is not.
-const sentSpeaks = [];
+// Right after a cut (post_interrupt_cooldown) a line's first part is sent once more. A line a human interrupted is not.
+// A long line's parts go out in order: part k+1 is sent when part k starts playing (it asks with await_playback false;
+// the body queues k+1 behind k, so there is no gap). Sent back-to-back, the gateway ran them concurrently and they
+// played out of order. Separate speaks still go out at once, as before. Each part carries `<id>-<k>` and its result is
+// paired by id. When a part does not play (interrupted, superseded, deferred, no answer), the rest is dropped
+// (speak.dropped), never played after the cut; an `interrupt` drops every unsent part.
+const pendingSpeaks = new Map(); // id -> the sent speak awaiting its result
+const speakRest = new Map(); // group -> its parts not sent yet
+const cooldownRetries = new Map(); // group -> { timer, cmd }: a first part waiting to be sent again after a cut
+const usedSpeakIds = new Map(); // id -> times used: a reused id gets a suffix, so results never pair with the wrong line
+let speakSeq = 0;
+let speakGroups = 0;
+const SPEAK_WATCHDOG_MS = Number(process.env.HARVEST_SPEAK_WATCHDOG_MS) || 45_000;
 const HOLD_SHORT_CHARS = 80;
 const HOLD_SHORT_MS = 15_000;
 let heldShort = null;
 function sendCmd(cmd) {
   if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type }); return; }
-  if (SPEAK.has(cmd.type)) { sentSpeaks.push(cmd); if (!cmd._retried) heldShort = null; }
   ws.send(JSON.stringify(cmd));
 }
-function retryOnce(cmd, result) {
-  if (!cmd || cmd._retried || result.status !== 'rejected') return;
-  if (result.reason === 'queued_hand_raised' || result.reason === 'floor_timeout') {
-    if (cmd.text?.length <= HOLD_SHORT_CHARS) { heldShort = { cmd, at: Date.now() }; emit({ event: 'speak.held', text: cmd.text }); return; }
-    emit({ event: 'speak.deferred', reason: 'someone_talking', text: cmd.text,
-      guidance: `Not played: someone is talking. ${NOT_HEARD_RULE}` });
+function speakLine(cmd) {
+  heldShort = null;
+  const texts = speakChunks(cmd.text);
+  const g = ++speakGroups;
+  let base = cmd.id ?? `speak-${++speakSeq}`;
+  const uses = (usedSpeakIds.get(base) ?? 0) + 1;
+  usedSpeakIds.set(base, uses);
+  if (uses > 1) base = `${base}-r${uses}`;
+  const parts = texts.map((text, k) => ({ ...cmd, text, _g: g, _k: k,
+    id: texts.length > 1 ? `${base}-${k}` : base,
+    // Every part but the last answers when it starts playing, which releases the next one.
+    ...(k < texts.length - 1 ? { await_playback: false } : {}) }));
+  if (parts.length > 1) speakRest.set(g, parts.slice(1));
+  sendSpeak(parts[0]);
+}
+function sendSpeak(cmd) {
+  if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type }); dropRest(cmd, 'stream_not_open'); return; }
+  const { _g, _k, _timer, ...wire } = cmd;
+  const sent = { ...cmd };
+  // A part with more behind it must answer; a gateway that never does would hold the rest forever.
+  if (speakRest.get(cmd._g)?.length) {
+    sent._timer = setTimeout(() => {
+      if (pendingSpeaks.get(sent.id) !== sent) return;
+      pendingSpeaks.delete(sent.id);
+      emit({ event: 'command.error', reason: 'speak_timeout', command: sent.type, id: sent.id });
+      dropRest(sent, 'speak_timeout');
+    }, SPEAK_WATCHDOG_MS);
+    sent._timer.unref?.();
+  }
+  pendingSpeaks.set(sent.id, sent);
+  ws.send(JSON.stringify(wire));
+}
+function dropRest(cmd, reason) {
+  const rest = speakRest.get(cmd._g) ?? [];
+  speakRest.delete(cmd._g);
+  if (rest.length) emit({ event: 'speak.dropped', reason, text: rest.map((part) => part.text).join(' ') });
+  return rest;
+}
+/** The agent cut its own line: nothing it said before goes out after the cut, a pending cooldown retry included. */
+function dropAllUnsent(reason) {
+  for (const [g, { timer, cmd }] of cooldownRetries) {
+    clearTimeout(timer);
+    const rest = speakRest.get(g) ?? [];
+    speakRest.delete(g);
+    emit({ event: 'speak.dropped', reason, text: [cmd.text, ...rest.map((part) => part.text)].join(' ') });
+  }
+  cooldownRetries.clear();
+  for (const g of [...speakRest.keys()]) dropRest({ _g: g }, reason);
+}
+const deferredReason = (result) => result.reason === 'queued_hand_raised' || result.reason === 'floor_timeout';
+function speakResult(result) {
+  // By id; a gateway that does not echo ids gets the oldest speak still waiting.
+  const cmd = result.id != null ? pendingSpeaks.get(result.id) : pendingSpeaks.values().next().value;
+  if (!cmd) return;
+  pendingSpeaks.delete(cmd.id);
+  clearTimeout(cmd._timer);
+  if (result.status !== 'rejected' && result.status !== 'failed') {
+    const rest = speakRest.get(cmd._g);
+    if (rest?.length) sendSpeak(rest.shift());
+    if (!rest?.length) speakRest.delete(cmd._g);
     return;
   }
-  if (result.reason !== 'post_interrupt_cooldown') return;
-  setTimeout(() => sendCmd({ ...cmd, _retried: true }), Math.min(5000, Number(result.retry_after_ms) || 1000));
+  if (result.reason === 'post_interrupt_cooldown' && !cmd._retried && cmd._k === 0) {
+    // The rest of the line waits behind the retry; an interrupt meanwhile cancels it (dropAllUnsent).
+    const timer = setTimeout(() => { cooldownRetries.delete(cmd._g); sendSpeak({ ...cmd, _retried: true }); },
+      Math.min(5000, Number(result.retry_after_ms) || 1000));
+    cooldownRetries.set(cmd._g, { timer, cmd });
+    return;
+  }
+  if (result.status === 'rejected' && deferredReason(result) && !cmd._retried) {
+    const rest = speakRest.get(cmd._g) ?? [];
+    speakRest.delete(cmd._g);
+    deferOrHold(cmd, rest.map((part) => part.text));
+    return;
+  }
+  dropRest(cmd, result.reason);
+}
+function deferOrHold(cmd, rest) {
+  if (!rest.length && cmd.text?.length <= HOLD_SHORT_CHARS) { heldShort = { cmd, at: Date.now() }; emit({ event: 'speak.held', text: cmd.text }); return; }
+  emit({ event: 'speak.deferred', reason: 'someone_talking', text: [cmd.text, ...rest].join(' '),
+    guidance: `Not played: someone is talking. ${NOT_HEARD_RULE}` });
 }
 // Local file share: upload each file through a short-lived signed PUT, then show it (or the deck).
 const SHARE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
@@ -395,7 +477,9 @@ const send = (line) => {
   const type = cmd.type || cmd.command;
   if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
   if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
-  if (SPEAK.has(type) && typeof cmd.text === 'string') { for (const text of speakChunks(cmd.text)) sendCmd({ ...cmd, type, text }); return; }
+  if (SPEAK.has(type) && typeof cmd.text === 'string') { speakLine({ ...cmd, type }); return; }
+  // The agent cut its own line: the parts not sent yet go too (the body drops the ones it has queued).
+  if (type === 'interrupt' || type === 'audio.clear' || type === 'audio-clear') dropAllUnsent('interrupt');
   sendCmd({ ...cmd, type });
 };
 let offset = statSync(commandsFile).size;

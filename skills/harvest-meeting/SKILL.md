@@ -95,7 +95,8 @@ Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`
 `lower-hand`, `reaction` (`emoji`), `interrupt`/`audio.clear`, `participants`, `screenshot.take`,
 `screenshare.start|swap|stop`, `camera-page` (`url` or `null`), `tasks.set` (`tasks`), `set_state`
 (`state`), `mic` (`action`: on|off|toggle), `inject.natural`, `admit-waiting`, `leave`.
-Each gets `command.ack` or `command.error`. A `speak` over 270 characters is split at sentence ends.
+Each gets `command.ack` or `command.error`. A `speak` over 270 characters is split at sentence ends; the parts play in
+order with no gap, and if one is not played (or you send `interrupt`) the rest is dropped.
 
 Show a local file (where the gateway offers it; otherwise `command.error` with `not_available`). The bridge uploads
 the file itself, so never read it into the conversation:
@@ -125,6 +126,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `command.ack` / `command.error` | outcome of your command |
 | `speak.held` | a short line was not played because someone was talking; it plays once the room is quiet |
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
+| `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |
 | `client.outdated` | the plugin is too old for the gateway (`required`, `current`); the bridge exits — see Update |
 | `call.max_duration_warning`, `call.ended` | time is nearly up / the bot left; stop watching |
 
