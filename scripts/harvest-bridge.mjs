@@ -243,8 +243,10 @@ let turnWaitMs = turnWindow ? NO_WINDOW_YET_MS : vadTimeoutMs;
 let windowSeen = false;
 const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
-const joinedNames = new Set();
-const snapshotNames = new Set();
+// One person = their tile id; a name only when the event has no id (two people can share a name).
+const personKey = (p) => p.participant_id || p.name;
+const joinedKeys = new Set();
+const snapshotKeys = new Set();
 // Not people to greet: Harvest bodies and third-party notetakers (harvest-bot's isThirdPartyNotetakerName list).
 const BOT_NAME = /^\s*harvest\b|\bnote[ -]?taker\b|\b(?:fathom|otter\.ai|otterpilot|fireflies|read\.ai|tl;dv|meetgeek|sembly|avoma|bluedot)\b/i;
 const greet = (name) => {
@@ -259,9 +261,10 @@ const greet = (name) => {
 function reportSnapshot(participants) {
   const people = Array.isArray(participants) ? participants.filter((p) => p && !p.is_self && p.name) : [];
   for (const p of people) {
-    if (joinedNames.has(p.name)) continue;
-    joinedNames.add(p.name);
-    snapshotNames.add(p.name);
+    const key = personKey(p);
+    if (joinedKeys.has(key)) continue;
+    joinedKeys.add(key);
+    snapshotKeys.add(key);
     emit({ event: 'participant.joined', participant_id: p.participant_id, name: p.name, snapshot: true });
   }
   for (const p of people) greet(p.name);
@@ -327,9 +330,9 @@ const onMessage = (m) => {
   }
   if (type === 'meeting.participant_snapshot') { reportSnapshot(data.participants); return; }
   // A person who leaves and comes back is reported again.
-  if (type === 'meeting.participant_left' && data.name) { joinedNames.delete(data.name); snapshotNames.delete(data.name); }
+  if (type === 'meeting.participant_left' && personKey(data)) { joinedKeys.delete(personKey(data)); snapshotKeys.delete(personKey(data)); }
   // The roster read on open already reported this person: the body's own join for them is a repeat.
-  if (type === 'meeting.participant_joined' && !data.is_self && snapshotNames.has(data.name)) return;
+  if (type === 'meeting.participant_joined' && !data.is_self && snapshotKeys.has(personKey(data))) return;
   // `data` may carry its own `event` field (participant joined/left); the stream type wins.
   emit({ ...data, event: RENAME[type] || type });
   // The room went quiet: a short line held back while someone talked (a greeting) plays now.
@@ -353,7 +356,7 @@ const onMessage = (m) => {
     flushUserMessage();
   }
   if (type === 'meeting.participant_joined' && !data.is_self) {
-    if (data.name) joinedNames.add(data.name);
+    if (personKey(data)) joinedKeys.add(personKey(data));
     greet(data.name);
   }
   if (type === 'session.ended') void finish(data.reason || 'session_ended');

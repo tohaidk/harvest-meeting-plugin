@@ -589,7 +589,7 @@ test('people already in the call: the stream\'s snapshot reports them as partici
   }
 });
 
-test('snapshot: greets the first person, not a notetaker or a Harvest body; a live repeat is dropped; a rejoin after leaving reports', async () => {
+test('snapshot: greets the first person, not a notetaker or a Harvest body; a live repeat (same tile id) is dropped, a namesake is not; a rejoin after leaving reports', async () => {
   const g = await gateway(joined);
   const b = bridge(g.api);
   try {
@@ -597,15 +597,33 @@ test('snapshot: greets the first person, not a notetaker or a Harvest body; a li
     g.seen.send({ type: 'meeting.participant_snapshot', participants: [
       { participant_id: 'd/f', name: 'Fathom Notetaker', is_self: false }, { participant_id: 'd/h', name: 'Harvest Notes', is_self: false },
       { participant_id: 'd/a', name: 'Anton', is_self: false }, { participant_id: 'd/v', name: 'Vadym', is_self: false }] });
-    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Anton', is_self: false });
-    g.seen.send({ type: 'meeting.participant_left', event: 'left', name: 'Vadym', is_self: false });
-    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Vadym', is_self: false });
-    await wait(() => b.events().filter((e) => e.name === 'Vadym').length >= 3);
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', participant_id: 'd/a', name: 'Anton', is_self: false });
+    g.seen.send({ type: 'meeting.participant_left', event: 'left', participant_id: 'd/v', name: 'Vadym', is_self: false });
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', participant_id: 'd/v', name: 'Vadym', is_self: false });
+    // Another person with the same name (another tile) is a new person, not a repeat.
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', participant_id: 'd/a2', name: 'Anton', is_self: false });
+    await wait(() => b.events().filter((e) => e.name === 'Anton').length >= 2);
     const ev = b.events();
     assert.deepEqual(ev.filter((e) => e.event === 'greeting.prompt').map((e) => e.name), ['Anton']);
     assert.deepEqual(ev.filter((e) => e.event === 'participant.joined').map((e) => [e.name, e.snapshot ?? false]),
-      [['Fathom Notetaker', true], ['Harvest Notes', true], ['Anton', true], ['Vadym', true], ['Vadym', false]]);
+      [['Fathom Notetaker', true], ['Harvest Notes', true], ['Anton', true], ['Vadym', true], ['Vadym', false], ['Anton', false]]);
     assert.deepEqual(ev.filter((e) => e.event === 'participant.left').map((e) => e.name), ['Vadym']);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+test('events without tile ids fall back to the name for the repeat check', async () => {
+  const g = await gateway(joined);
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    g.seen.send({ type: 'meeting.participant_snapshot', participants: [{ name: 'Anton', is_self: false }] });
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Anton', is_self: false });
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Olga', is_self: false });
+    await wait(() => b.events().some((e) => e.name === 'Olga'));
+    assert.deepEqual(b.events().filter((e) => e.event === 'participant.joined').map((e) => [e.name, e.snapshot ?? false]),
+      [['Anton', true], ['Olga', false]]);
   } finally {
     b.child.kill(); g.server.close();
   }
