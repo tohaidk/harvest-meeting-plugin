@@ -331,7 +331,7 @@ const onMessage = (m) => {
   if (type === 'meeting.participant_snapshot') { reportSnapshot(data.participants); return; }
   // A person who leaves and comes back is reported again.
   if (type === 'meeting.participant_left' && personKey(data)) { joinedKeys.delete(personKey(data)); snapshotKeys.delete(personKey(data)); }
-  // The roster read on open already reported this person: the body's own join for them is a repeat.
+  // The snapshot already reported this person: the body's own join for them is a repeat.
   if (type === 'meeting.participant_joined' && !data.is_self && snapshotKeys.has(personKey(data))) return;
   // `data` may carry its own `event` field (participant joined/left); the stream type wins.
   emit({ ...data, event: RENAME[type] || type });
