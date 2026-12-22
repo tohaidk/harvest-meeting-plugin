@@ -489,6 +489,26 @@ test('stream: an idle one gets a keepalive; a dropped one is reopened after the 
   } finally { b.child.kill(); g.server.close(); }
 });
 
+test('stream: dropped before anyone spoke, it resumes from the start; an expired cursor resumes from the latest line', async () => {
+  const methods = [];
+  const g = await gateway((req) => { methods.push(req.method); return joined(req); });
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    assert.ok(!g.seen.wsUrl.includes('cursor='));
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    assert.match(g.seen.wsUrl, /&cursor=0$/);
+    // What the gateway sends when the lines after the cursor are no longer kept, then it closes the socket.
+    g.seen.send({ status: 'cursor_expired', cursor: 42, oldest_available_cursor: 12, type: 'session.ended', session_id: 'b1' });
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 2);
+    assert.match(g.seen.wsUrl, /&cursor=42$/);
+    assert.ok(!methods.includes('DELETE') && of('call.ended').length === 0 && of('session.ended').length === 0);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
 test('stream: gone for good, the bot leaves after 5 retries', async () => {
   const methods = [];
   const g = await gateway((req) => { methods.push(req.method); return joined(req); });
@@ -499,9 +519,10 @@ test('stream: gone for good, the bot leaves after 5 retries', async () => {
     g.server.removeAllListeners('upgrade');
     g.server.on('upgrade', (_req, sock) => sock.destroy());
     g.seen.drop();
-    await b.exited;
+    await wait(() => of('call.ended').length === 1);
     assert.deepEqual(of('stream.closed').map((e) => e.retry_in_ms), [20, 40, 80, 160, 320, undefined]);
-    assert.ok(of('stream.closed').every((e) => e.code === 1006) && of('stream.error').length >= 5);
+    assert.deepEqual(of('stream.closed').map((e) => e.code ?? e.reason), [1006, ...Array(5).fill('connect_failed')]);
+    assert.ok(of('stream.error').length >= 5);
     assert.equal(of('call.ended')[0].reason, 'stream_closed');
     assert.ok(methods.includes('DELETE'));
   } finally { b.child.kill(); g.server.close(); }

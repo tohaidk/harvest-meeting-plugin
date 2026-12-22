@@ -312,6 +312,9 @@ const onMessage = (m) => {
   const { type, ...data } = e;
   if (type === 'result' && data.id === 'keepalive') return;
   if (type === 'transcript.final' && Number.isInteger(data.seq)) lastSeq = data.seq;
+  // The lines after our cursor are no longer kept; the call goes on. The gateway closes the stream next: reopen it from
+  // the latest line.
+  if (type === 'session.ended' && data.status === 'cursor_expired') { lastSeq = data.cursor; return; }
   if (type === 'result') {
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
     emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
@@ -348,13 +351,18 @@ const onMessage = (m) => {
 };
 function openStream() {
   const query = new URLSearchParams({ partials: 'false', ...(windowPauseMs ? { window_pause_ms: windowPauseMs } : {}),
-    ...(lastSeq !== undefined ? { cursor: String(lastSeq) } : {}) });
+    ...(opened ? { cursor: String(lastSeq ?? 0) } : {}) });
   ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?${query}`,
     { protocols: ['harvest.v1', `harvest.bearer.${key}`], headers: { 'X-Harvest-Client': CLIENT } });
   let keepalive;
   let openedAt;
+  let dropped = false;
   ws.onmessage = onMessage;
-  ws.onerror = (e) => emit({ event: 'stream.error', message: e.message || e.error?.message });
+  ws.onerror = (e) => {
+    emit({ event: 'stream.error', message: e.message || e.error?.message });
+    // Node 22 sends no close event for a connection that never opened.
+    if (!openedAt) drop({ reason: 'connect_failed' });
+  };
   ws.onopen = () => {
     openedAt = Date.now();
     keepalive = setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping","id":"keepalive"}'); }, KEEPALIVE_MS);
@@ -366,19 +374,21 @@ function openStream() {
     opened = true;
     void participantSnapshot();
   };
-  ws.onclose = (e) => {
+  ws.onclose = (e) => drop(e);
+  function drop({ code, reason }) {
     clearInterval(keepalive);
-    if (ended) return;
+    if (ended || dropped) return;
+    dropped = true;
     if (openedAt && Date.now() - openedAt >= STABLE_MS) retries = 0;
     const retryInMs = retries < MAX_RETRIES ? RETRY_MS * 2 ** retries : undefined;
     retries += 1;
-    emit({ event: 'stream.closed', code: e.code, reason: e.reason, retry_in_ms: retryInMs });
+    emit({ event: 'stream.closed', code, reason, retry_in_ms: retryInMs });
     // The window for these lines went with the stream.
     clearTimeout(mergeTimer);
     turnTimeout();
     if (retryInMs === undefined) void finish('stream_closed');
     else setTimeout(() => { if (!ended) openStream(); }, retryInMs);
-  };
+  }
 }
 openStream();
 

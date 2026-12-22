@@ -69,7 +69,7 @@ The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outsi
 Then watch events with your streaming primitive (Claude Code: Monitor, persistent):
 
 ```bash
-tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|client\.outdated|command\.error|stream\.error)"'
+tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|client\.outdated|command\.error|stream\.(error|closed|reconnected))"'
 ```
 
 `--line-buffered` is required. `-s 0.1` makes GNU tail (Linux, Git Bash) check every 0.1 s, not every second;
