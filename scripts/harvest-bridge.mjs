@@ -269,8 +269,8 @@ function reportSnapshot(participants) {
   }
   for (const p of people) greet(p.name);
 }
-const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: first speak an acknowledgment of at most '
-  + '6 words in their language, then work. If you can answer at once, just answer.';
+const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: at once, before thinking, speak a '
+  + '1-3 word acknowledgment in their language, then work. If you can answer at once, just answer.';
 // One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
 // SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
 // so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
