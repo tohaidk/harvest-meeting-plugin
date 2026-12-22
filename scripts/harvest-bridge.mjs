@@ -21,9 +21,10 @@
 //   --webpage-url URL         show this https page as the bot camera once it is in
 //   --max-duration MIN        leave after this many minutes
 //   --alone-timeout SEC       leave this long after everyone else left
-//   --vad-timeout SEC         merge finals into one user.message after this much quiet (default 1.25)
+//   --vad-timeout SEC         user.message after this much quiet on a local timer, not on the server's window
 //   --window-pause-ms MS      server transcript.window pause (150-1500; default is the server's)
-//   --turn-window             user.message on the server's transcript.window instead of the --vad-timeout timer
+//   --turn-window             user.message on the server's transcript.window (the default; with --vad-timeout, that
+//                             timer is only the fallback for a server that sends no windows, default 1.25)
 //   --output / --events FILE  events file (JSON lines); events are also printed to stdout
 //   --commands FILE           commands file (JSON lines); stdin lines work too
 //   --api URL                 default https://gateway.tryharvest.ai/v1
@@ -85,8 +86,13 @@ const eventsFile = resolve(flag('output', flag('events', 'meeting-events.jsonl')
 const commandsFile = resolve(flag('commands', 'meeting-commands.jsonl'));
 const vadTimeoutMs = Math.round(Number(flag('vad-timeout', '1.25')) * 1000);
 // HAR-594: the fixed 1.25 s merge was ~1/3 of the think stage (user.message 1.25 s after every final). The server's
-// window already ends the turn on its own pause (600 ms) and holds while VAD still hears speech.
-const turnWindow = args.includes('--turn-window');
+// window already ends the turn on its own pause (600 ms) and holds while VAD still hears speech. So it is the default;
+// --vad-timeout alone keeps the timer.
+const turnWindow = args.includes('--turn-window') || !args.includes('--vad-timeout');
+// No window for a final: say it anyway. The server may hold a window for 3 s after speech and up to 15 s of talk
+// (longer while Meet shows an active speaker), so once this stream has sent one, wait past that cap before saying it.
+const NO_WINDOW_YET_MS = 4000;
+const WINDOW_LOST_MS = 16_000;
 const key = process.env.HARVEST_API_KEY || readKey();
 if (!key) {
   console.error('No key. Set HARVEST_API_KEY or write {"api_key":"hvst_live_..."} to ~/.harvest/config.json');
@@ -233,6 +239,9 @@ const RENAME = {
 };
 let pending = [];
 let mergeTimer;
+let turnWaitMs = turnWindow ? NO_WINDOW_YET_MS : vadTimeoutMs;
+let windowSeen = false;
+const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
 const joinedNames = new Set();
 const greet = (name) => {
@@ -277,6 +286,14 @@ const flushUserMessage = () => {
     hint: ACK_HINT });
   pending = [];
 };
+const turnTimeout = () => {
+  if (turnWindow) {
+    for (const p of pending) if (p.seq !== undefined) saidByFallback.add(p.seq);
+    // A server that sends no windows: do not make every later turn wait.
+    if (!windowSeen) turnWaitMs = vadTimeoutMs;
+  }
+  flushUserMessage();
+};
 const windowPauseMs = flag('window-pause-ms');
 ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?partials=false${windowPauseMs ? `&window_pause_ms=${encodeURIComponent(windowPauseMs)}` : ''}`,
   { protocols: ['harvest.v1', `harvest.bearer.${key}`], headers: { 'X-Harvest-Client': CLIENT } });
@@ -296,14 +313,20 @@ ws.onmessage = (m) => {
   if (type === 'meeting.active_speaker' && data.id == null && heldShort && Date.now() - heldShort.at < HOLD_SHORT_MS) {
     const cmd = heldShort.cmd; heldShort = null; sendSpeak({ ...cmd, _retried: true });
   }
-  if (type === 'transcript.final' && !data.is_self && !turnWindow) {
-    // One user.message per turn: finals separated by less than --vad-timeout are one message.
-    pending.push({ speaker: data.speaker, text: data.text });
+  if (type === 'transcript.final' && !data.is_self) {
+    // One user.message per turn: the window clears this timer; without one, finals closer than the wait are one message.
+    pending.push({ seq: data.seq, speaker: data.speaker, text: data.text });
     clearTimeout(mergeTimer);
-    mergeTimer = setTimeout(flushUserMessage, vadTimeoutMs);
+    mergeTimer = setTimeout(turnTimeout, turnWaitMs);
   }
   if (type === 'transcript.window' && turnWindow) {
-    pending = (data.lines || []).map((l) => ({ speaker: l.speaker, text: l.text }));
+    // The stream is ordered, so a final before this window that is not in it lost its own window: say it here, first.
+    clearTimeout(mergeTimer);
+    windowSeen = true;
+    turnWaitMs = WINDOW_LOST_MS;
+    const lines = data.lines || [];
+    const inWindow = new Set(lines.map((l) => l.seq));
+    pending = [...pending.filter((p) => p.seq !== undefined && !inWindow.has(p.seq)), ...lines.filter((l) => !saidByFallback.delete(l.seq))];
     flushUserMessage();
   }
   if (type === 'meeting.participant_joined' && !data.is_self) {
