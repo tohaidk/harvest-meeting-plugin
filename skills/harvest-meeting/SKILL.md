@@ -142,6 +142,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `chat.received` | someone wrote in chat |
 | `agent.request` | realtime: the bot needs you (`request_id`, `revision`, `handoff.task`) |
 | `command.ack` / `command.error` | outcome of your command |
+| `stream.closed` → `stream.reconnected` | the connection dropped (`code`, `reason`); the bridge reopens it itself, do not join again. Send a command refused with `stream_not_open` again afterwards |
 | `speak.held` | a short line was not played because someone was talking; it plays once the room is quiet |
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
 | `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |

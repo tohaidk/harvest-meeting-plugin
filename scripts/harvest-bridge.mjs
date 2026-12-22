@@ -32,7 +32,7 @@
 // Events have an "event" field: call.created, call.bot_waiting_room, call.bot_ready, transcript.final,
 // user.message, greeting.prompt, participant.joined, participant.left, chat.received, active_speaker,
 // agent.request, command.ack, command.error, speak.held, speak.deferred, speak.dropped, client.outdated,
-// call.ended,
+// stream.error, stream.closed, stream.reconnected, call.ended,
 // plus raw stream events.
 // Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise-hand, lower-hand,
 // screenshare.start {url}, update-job {job_id, state} (speak takes job {id, state: start|done, eta_s}), tasks.set, set_state, mic {action}, inject.natural, leave, ...
@@ -295,12 +295,23 @@ const turnTimeout = () => {
   flushUserMessage();
 };
 const windowPauseMs = flag('window-pause-ms');
-ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?partials=false${windowPauseMs ? `&window_pause_ms=${encodeURIComponent(windowPauseMs)}` : ''}`,
-  { protocols: ['harvest.v1', `harvest.bearer.${key}`], headers: { 'X-Harvest-Client': CLIENT } });
-ws.onmessage = (m) => {
+// Proxies on the way close a socket that is quiet for ~100 s (staging, 2026-12-22: nobody had joined yet, the stream
+// dropped after ~2 min and the bot left). Node's WebSocket cannot ping, so send a command the gateway answers with
+// unknown_command and does nothing else.
+const KEEPALIVE_MS = Number(process.env.HARVEST_KEEPALIVE_MS) || 30_000;
+// A dropped stream is opened again: 1, 2, 4, 8, 16 s apart. Only when all of them fail does the bot leave.
+const RETRY_MS = Number(process.env.HARVEST_STREAM_RETRY_MS) || 1000;
+const MAX_RETRIES = 5;
+const STABLE_MS = 30_000; // a stream that lived this long earns a new set of retries
+let retries = 0;
+let opened = false;
+let lastSeq; // the last final heard: a reopened stream continues after it
+const onMessage = (m) => {
   let e;
   try { e = JSON.parse(String(m.data)); } catch { return; }
   const { type, ...data } = e;
+  if (type === 'result' && data.id === 'keepalive') return;
+  if (type === 'transcript.final' && Number.isInteger(data.seq)) lastSeq = data.seq;
   if (type === 'result') {
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
     emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
@@ -335,13 +346,41 @@ ws.onmessage = (m) => {
   }
   if (type === 'session.ended') void finish(data.reason || 'session_ended');
 };
-ws.onerror = () => emit({ event: 'stream.error' });
-ws.onclose = () => { if (!ended) void finish('stream_closed'); };
-ws.onopen = () => {
-  emit({ event: 'call.bot_ready', bot_id: botId,
-    hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
-  void participantSnapshot();
-};
+function openStream() {
+  const query = new URLSearchParams({ partials: 'false', ...(windowPauseMs ? { window_pause_ms: windowPauseMs } : {}),
+    ...(lastSeq !== undefined ? { cursor: String(lastSeq) } : {}) });
+  ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?${query}`,
+    { protocols: ['harvest.v1', `harvest.bearer.${key}`], headers: { 'X-Harvest-Client': CLIENT } });
+  let keepalive;
+  let openedAt;
+  ws.onmessage = onMessage;
+  ws.onerror = (e) => emit({ event: 'stream.error', message: e.message || e.error?.message });
+  ws.onopen = () => {
+    openedAt = Date.now();
+    keepalive = setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping","id":"keepalive"}'); }, KEEPALIVE_MS);
+    if (opened) emit({ event: 'stream.reconnected', bot_id: botId });
+    else {
+      emit({ event: 'call.bot_ready', bot_id: botId,
+        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
+    }
+    opened = true;
+    void participantSnapshot();
+  };
+  ws.onclose = (e) => {
+    clearInterval(keepalive);
+    if (ended) return;
+    if (openedAt && Date.now() - openedAt >= STABLE_MS) retries = 0;
+    const retryInMs = retries < MAX_RETRIES ? RETRY_MS * 2 ** retries : undefined;
+    retries += 1;
+    emit({ event: 'stream.closed', code: e.code, reason: e.reason, retry_in_ms: retryInMs });
+    // The window for these lines went with the stream.
+    clearTimeout(mergeTimer);
+    turnTimeout();
+    if (retryInMs === undefined) void finish('stream_closed');
+    else setTimeout(() => { if (!ended) openStream(); }, retryInMs);
+  };
+}
+openStream();
 
 // 4. Commands: from the commands file and from stdin, one JSON object per line.
 // The server takes at most 280 characters per speak; longer text is split at sentence ends.
