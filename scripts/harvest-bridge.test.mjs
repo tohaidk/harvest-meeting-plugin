@@ -136,7 +136,8 @@ test('share-image / share-slides upload local files once, outside the stream, th
     await wait(() => ws.some((c) => c.type === 'next-slide'));
     await wait(() => b.events().filter((e) => e.command === 'share-image').length === 2);
 
-    const shared = calls.filter(([method]) => method !== 'GET').slice(1); // after the bot create
+    // after the bot create; the roster snapshot on stream open is not a share
+    const shared = calls.filter(([method, url]) => method !== 'GET' && !url.endsWith('/participants')).slice(1);
     assert.deepEqual(shared.map(([m, u, t, l]) => [m, u, t, l]), [
       ['POST', '/v1/sessions/b1/share-upload', 'application/json', String(JSON.stringify({ content_type: 'image/png', size_bytes: 1000 }).length)],
       ['PUT', '/v1/put/a1', 'image/png', '1000'],
@@ -253,4 +254,46 @@ test('user.message: --vad-timeout timer by default; --turn-window takes the serv
     assert.deepEqual(said(windowed).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит? В месяц.']]);
     assert.match(said(windowed)[0].hint, /acknowledgment/);
   } finally { windowed.child.kill(); g.server.close(); }
+});
+
+test('people already in the call: one roster read on stream open reports them as participant.joined {snapshot} and greets once', async () => {
+  const reads = [];
+  const g = await gateway((req) => {
+    if (req.url.endsWith('/participants')) {
+      reads.push(req.method);
+      return [200, { status: 'completed', count: 3, participants: [{ name: 'Harvest Unlimited Notetaker', is_self: true }, { name: 'Anton', is_self: false }, { name: 'Vadym', is_self: false }] }];
+    }
+    return joined(req);
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'greeting.prompt'));
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Olga', is_self: false });
+    await wait(() => b.events().some((e) => e.name === 'Olga'));
+    const ev = b.events();
+    assert.deepEqual(reads, ['POST']);
+    assert.deepEqual(ev.filter((e) => e.event === 'participant.joined').map((e) => [e.name, e.snapshot ?? false]),
+      [['Anton', true], ['Vadym', true], ['Olga', false]]);
+    assert.deepEqual(ev.filter((e) => e.event === 'greeting.prompt').map((e) => e.name), ['Anton']);
+    assert.ok(!ev.some((e) => e.name === 'Harvest Unlimited Notetaker'), 'the bot itself is not a participant event');
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+test('roster unreadable on open: no snapshot events; the first live join still greets; the bot\'s own join does not', async () => {
+  const g = await gateway((req) => (req.url.endsWith('/participants') ? [200, { status: 'rejected', reason: 'bot_speaking' }] : joined(req)));
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    await new Promise((r) => setTimeout(r, 300));
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Harvest Unlimited Notetaker', is_self: true });
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Vadym', is_self: false });
+    await wait(() => b.events().some((e) => e.event === 'greeting.prompt'));
+    const ev = b.events();
+    assert.ok(!ev.some((e) => e.snapshot), 'no snapshot from a refused read');
+    assert.deepEqual(ev.filter((e) => e.event === 'greeting.prompt').map((e) => e.name), ['Vadym']);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
 });
