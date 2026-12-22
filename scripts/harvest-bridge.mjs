@@ -89,8 +89,8 @@ const vadTimeoutMs = Math.round(Number(flag('vad-timeout', '1.25')) * 1000);
 // window already ends the turn on its own pause (600 ms) and holds while VAD still hears speech. So it is the default;
 // --vad-timeout alone keeps the timer.
 const turnWindow = args.includes('--turn-window') || !args.includes('--vad-timeout');
-// No window for a final: say it anyway. The server may hold a window for 3 s after speech and up to 15 s of talk, so
-// once this stream has sent one, only a longer silence means it is lost.
+// No window for a final: say it anyway. The server may hold a window for 3 s after speech and up to 15 s of talk
+// (longer while Meet shows an active speaker), so once this stream has sent one, wait past that cap before saying it.
 const NO_WINDOW_YET_MS = 4000;
 const WINDOW_LOST_MS = 16_000;
 const key = process.env.HARVEST_API_KEY || readKey();
@@ -320,11 +320,13 @@ ws.onmessage = (m) => {
     mergeTimer = setTimeout(turnTimeout, turnWaitMs);
   }
   if (type === 'transcript.window' && turnWindow) {
-    // The stream is ordered: this window holds every final before it.
+    // The stream is ordered, so a final before this window that is not in it lost its own window: say it here, first.
     clearTimeout(mergeTimer);
     windowSeen = true;
     turnWaitMs = WINDOW_LOST_MS;
-    pending = (data.lines || []).filter((l) => !saidByFallback.delete(l.seq));
+    const lines = data.lines || [];
+    const inWindow = new Set(lines.map((l) => l.seq));
+    pending = [...pending.filter((p) => p.seq !== undefined && !inWindow.has(p.seq)), ...lines.filter((l) => !saidByFallback.delete(l.seq))];
     flushUserMessage();
   }
   if (type === 'meeting.participant_joined' && !data.is_self) {

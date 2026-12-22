@@ -45,7 +45,7 @@ default is the signed-in account), `--webhook-url URL` (events for this bot only
 secret is written once to `<commands>.webhook-secret` — do not print it),
 `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
 instead of the server's `transcript.window`; slower, not needed),
-`--window-pause-ms MS` (server `transcript.window` pause, 150–1500). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
+`--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 
 A realtime session stops after 8 minutes. Guest join can be refused by the host; do not retry
 past that. A technical refusal may fall back to the signed-in account, which then shows the

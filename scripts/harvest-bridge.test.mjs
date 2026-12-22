@@ -443,6 +443,22 @@ test('user.message without a window: said after 4 s, then on the --vad-timeout t
   } finally { b.child.kill(); g.server.close(); }
 });
 
+test('user.message: a final whose own window was lost goes out with the next window, once and in order', async () => {
+  const g = await gateway(joined);
+  const line = (seq) => ({ seq, speaker: 'Vadym', text: `line ${seq}.` });
+  const final = (seq) => g.seen.send({ type: 'transcript.final', is_self: false, ...line(seq) });
+  const window = (...seqs) => g.seen.send({ type: 'transcript.window', reason: 'pause', lines: seqs.map(line) });
+  const b = bridge(g.api);
+  const said = () => b.events().filter((e) => e.event === 'user.message').map((e) => e.text);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    final(1); final(2); window(2);
+    final(3); window(3);
+    await wait(() => said().length === 2);
+    assert.deepEqual(said(), ['line 1. line 2.', 'line 3.']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
 test('people already in the call: one roster read on stream open reports them as participant.joined {snapshot} and greets once', async () => {
   const reads = [];
   const g = await gateway((req) => {
