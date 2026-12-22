@@ -70,7 +70,7 @@ function bridge(api, extra = []) {
 
 const joined = (req) => (req.method === 'POST' ? [201, { bot_id: 'b1', operation_id: 'op', state: 'spawning' }] : req.method === 'GET' ? [200, { state: 'active' }] : [200, {}]);
 
-test('speak: short line held while people talk plays when quiet; long text is split and deferred; client header on every request', async () => {
+test('speak: short line held while people talk plays when quiet; long text is split, deferred once and the rest not sent; client header on every request', async () => {
   const speaks = [];
   const g = await gateway(joined, (cmd, send) => {
     if (cmd.type !== 'speak' && cmd.type !== 'tts.speak') return; // the gateway aliases tts.speak and echoes the name
@@ -88,15 +88,15 @@ test('speak: short line held while people talk plays when quiet; long text is sp
     await wait(() => speaks.length >= 2);
     const long = Array.from({ length: 12 }, (_, i) => `Sentence number ${i} is here to make this answer long enough.`).join(' ');
     appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: long }) + '\n');
-    await wait(() => b.events().filter((e) => e.event === 'speak.deferred').length >= 3);
+    await wait(() => b.events().some((e) => e.event === 'speak.deferred'));
 
     assert.deepEqual(speaks.slice(0, 2), ['Привет, Вадим!', 'Привет, Вадим!']);
-    const chunks = speaks.slice(2);
-    assert.ok(chunks.length >= 3 && chunks.every((c) => c.length <= 270), `chunks: ${chunks.map((c) => c.length)}`);
-    assert.equal(chunks.join(' '), long);
+    // Only the first chunk goes out; it is not played, so the rest is not sent and the whole text comes back once.
+    assert.equal(speaks.length, 3);
+    assert.ok(speaks[2].length <= 270 && long.startsWith(speaks[2]));
     const ev = b.events();
     assert.equal(ev.filter((e) => e.event === 'speak.held').length, 1);
-    assert.equal(ev.filter((e) => e.event === 'speak.deferred').length, chunks.length);
+    assert.deepEqual(ev.filter((e) => e.event === 'speak.deferred').map((e) => e.text), [long]);
     // One not-heard policy with the skill and the gateway: resend only when addressed again, at most once.
     assert.ok(ev.filter((e) => e.event === 'speak.deferred').every((e) => /only when you are addressed again, at most once/.test(e.guidance)));
     assert.equal(ev.find((e) => e.name === 'Vadym')?.event, 'participant.joined');
@@ -106,6 +106,132 @@ test('speak: short line held while people talk plays when quiet; long text is sp
 
     appendFileSync(b.cmd, JSON.stringify({ type: 'leave' }) + '\n');
     assert.equal(await b.exited, 0);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+const LONG = Array.from({ length: 12 }, (_, i) => `Sentence number ${i} is here to make this answer long enough.`).join(' ');
+
+test('speak parts: part k+1 goes when part k starts (await_playback false on all but the last), ids <id>-<k>, paired by id; separate speaks go at once', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type !== 'speak') return;
+    wire.push(cmd);
+    // A stray result for some other command first, then this one's, late: "started" for a part, "completed" for a line.
+    send({ type: 'result', id: 'other', command: 'speak', status: 'completed' });
+    setTimeout(() => send({ type: 'result', id: cmd.id, command: 'speak', status: cmd.await_playback === false ? 'started' : 'completed' }), 400);
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', id: 'ans', text: LONG }) + '\n');
+    await wait(() => wire.length >= 1);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(wire.length, 1);                           // part 1 waits for part 0 to start
+    await wait(() => b.events().filter((e) => e.event === 'command.ack' && e.id !== 'other').length >= 3);
+    assert.ok(wire.length >= 3, `parts: ${wire.length}`);
+    assert.equal(wire.map((c) => c.text).join(' '), LONG);
+    assert.deepEqual(wire.map((c) => c.id), wire.map((_, k) => `ans-${k}`));
+    assert.ok(wire.slice(0, -1).every((c) => c.await_playback === false) && wire.at(-1).await_playback === undefined);
+    assert.ok(wire.every((c) => c._g === undefined && c._k === undefined));
+
+    // Two short separate lines: both go out before either result, as before.
+    wire.length = 0;
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'Первое.' }) + '\n' + JSON.stringify({ type: 'speak', text: 'Второе.' }) + '\n');
+    await wait(() => wire.length >= 2);
+    assert.deepEqual(wire.map((c) => c.text), ['Первое.', 'Второе.']);
+    assert.ok(wire.every((c) => c.await_playback === undefined && /^speak-\d+$/.test(c.id)));
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+test('speak: an interrupted part drops the rest (speak.dropped); a cooldown retries only a first part, its rest waiting behind it', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type !== 'speak') return;
+    wire.push(cmd.text);
+    const n = wire.length;
+    if (n === 1) send({ type: 'result', id: cmd.id, command: 'speak', status: 'rejected', reason: 'interrupted' });
+    else if (n === 2 || n === 6) send({ type: 'result', id: cmd.id, command: 'speak', status: 'rejected', reason: 'post_interrupt_cooldown', retry_after_ms: 200 });
+    else send({ type: 'result', id: cmd.id, command: 'speak', status: cmd.await_playback === false ? 'started' : 'completed' });
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: LONG }) + '\n');
+    await wait(() => b.events().some((e) => e.event === 'speak.dropped'));
+    const dropped = b.events().find((e) => e.event === 'speak.dropped');
+    assert.equal(dropped.reason, 'interrupted');
+    assert.equal(`${wire[0]} ${dropped.text}`, LONG);
+    // A new line right after the cut hits the cooldown: its first part is sent once more, the second waits behind it.
+    const next = 'Okay, short version. ' + 'This second part only fits after the first chunk because the first chunk is long. '.repeat(4);
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: next }) + '\n');
+    await wait(() => wire.length >= 4);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(wire.length, 4);
+    assert.equal(wire[1], wire[2]);
+    assert.equal(`${wire[2]} ${wire[3]}`, next.trim());
+    // A cooldown on a later part is no retry: the line was cut, the rest goes.
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: LONG }) + '\n');
+    await wait(() => b.events().filter((e) => e.event === 'speak.dropped').length >= 2);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(wire.length, 6);
+    assert.equal(b.events().filter((e) => e.event === 'speak.dropped')[1].reason, 'post_interrupt_cooldown');
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+test('speak: a part that never answers is given up (speak_timeout) and the rest dropped; interrupt drops unsent parts', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd) => { if (cmd.type === 'speak') wire.push(cmd); });
+  process.env.HARVEST_SPEAK_WATCHDOG_MS = '400';
+  const b = bridge(g.api);
+  delete process.env.HARVEST_SPEAK_WATCHDOG_MS;
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: LONG }) + '\n');
+    await wait(() => b.events().some((e) => e.event === 'speak.dropped'));
+    assert.equal(b.events().find((e) => e.event === 'command.error' && e.reason === 'speak_timeout')?.id, wire[0].id);
+    assert.equal(b.events().find((e) => e.event === 'speak.dropped').reason, 'speak_timeout');
+    assert.equal(wire.length, 1);
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: LONG }) + '\n' + JSON.stringify({ type: 'interrupt' }) + '\n');
+    await wait(() => b.events().filter((e) => e.event === 'speak.dropped').length >= 2);
+    assert.equal(b.events().filter((e) => e.event === 'speak.dropped')[1].reason, 'interrupt');
+    assert.equal(wire.length, 2);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
+test('speak: an interrupt cancels a pending cooldown retry; a reused id gets a suffix so results pair with the right line', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type !== 'speak') return;
+    wire.push(cmd);
+    if (wire.length === 1) send({ type: 'result', id: cmd.id, command: 'speak', status: 'rejected', reason: 'post_interrupt_cooldown', retry_after_ms: 600 });
+    else setTimeout(() => send({ type: 'result', id: cmd.id, command: 'speak', status: 'completed' }), wire.length === 2 ? 300 : 50);
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: LONG }) + '\n');
+    await wait(() => b.events().some((e) => e.reason === 'post_interrupt_cooldown'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'interrupt' }) + '\n');
+    await wait(() => b.events().some((e) => e.event === 'speak.dropped'));
+    await new Promise((r) => setTimeout(r, 900));             // past the retry time: nothing was sent again
+    assert.equal(wire.length, 1);
+    const dropped = b.events().find((e) => e.event === 'speak.dropped');
+    assert.equal(dropped.reason, 'interrupt');
+    assert.equal(dropped.text, LONG);
+
+    // The agent reuses its own id: the second line goes as x-r2; the late result of the first pairs with the first.
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', id: 'x', text: 'Первое.' }) + '\n' + JSON.stringify({ type: 'speak', id: 'x', text: 'Второе.' }) + '\n');
+    await wait(() => b.events().filter((e) => e.event === 'command.ack').length >= 2);
+    assert.deepEqual(wire.slice(1).map((c) => [c.id, c.text]), [['x', 'Первое.'], ['x-r2', 'Второе.']]);
+    assert.deepEqual(b.events().filter((e) => e.event === 'command.ack').map((e) => e.id), ['x-r2', 'x']);
   } finally {
     b.child.kill(); g.server.close();
   }
