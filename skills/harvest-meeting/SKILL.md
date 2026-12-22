@@ -94,9 +94,21 @@ echo '{"command":"leave"}' >> "$COMMANDS"
 Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`/`chat`, `raise-hand`/`raise_hand`,
 `lower-hand`, `reaction` (`emoji`), `interrupt`/`audio.clear`, `participants`, `screenshot.take`,
 `screenshare.start|swap|stop`, `camera-page` (`url` or `null`), `tasks.set` (`tasks`), `set_state`
-(`state`), `mic` (`action`: on|off|toggle), `inject.natural`, `admit-waiting`, `leave`.
+(`state`), `mic` (`action`: on|off|toggle), `update-job` (`job_id`, `state`), `inject.natural`, `admit-waiting`, `leave`.
 Each gets `command.ack` or `command.error`. A `speak` over 270 characters is split at sentence ends; the parts play in
 order with no gap, and if one is not played (or you send `interrupt`) the rest is dropped.
+
+Background work: give the ack and the later result the same `job`, so the tile shows "Working…" meanwhile and the
+result waits until the room is free (in a group with your hand raised). Newer talk does not supersede it.
+
+```bash
+echo '{"command":"speak","text":"Let me check.","job":{"id":"j1","state":"start","eta_s":60}}' >> "$COMMANDS"
+echo '{"command":"speak","text":"Twelve orders, from the shop dashboard.","job":{"id":"j1","state":"done"}}' >> "$COMMANDS"
+echo '{"command":"update-job","job_id":"j1","state":"cancelled"}' >> "$COMMANDS"   # or failed; running = still at it after 10 min
+```
+
+`command.ack` with `held_hand_raised` means the line waits: do not resend it. At most 3 open jobs. Where the gateway does
+not offer jobs yet, `job` is ignored and `update-job` gives `command.error`: carry on without it.
 
 Show a local file (where the gateway offers it; otherwise `command.error` with `not_available`). The bridge uploads
 the file itself, so never read it into the conversation:
@@ -171,7 +183,14 @@ Learned from real calls. These rules win over anything longer in this file.
   as I said", nothing more; a question asked before it played was answered by it.
   - Claude Code: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
     the context it needs, and "answer in at most 2 sentences, with the source". If you run the call as a
-    fork of your main session, send the job to the main session with `SendMessage` instead.
+    fork of your main session, send the job to the main session with `SendMessage` instead. The first line of each
+    message is fixed: you send `JOB j1 read` or `JOB j1 write` (the exact task, the expected time, the owner's words
+    for a write) and `CANCEL j1` when the room no longer needs it; the main session sends `RESULT j1 ok` or
+    `RESULT j1 failed` (at most 2 sentences, plus the source) and `NEWS now`, `NEWS when_idle` or `NEWS if_asked`
+    (one sentence). It does a write only when it matches the owner's words. No `RESULT` after 90 s: one honest status
+    line, once. "Stop" stops your voice, not the job.
+  - Speak the ack with `job` `start` and the result with `job` `done` (see Talk). If people settled it themselves,
+    send `update-job` `cancelled` and say nothing.
   - Codex: run `codex exec --ephemeral -o /tmp/harvest-job-<n>.txt "<task and context>" > /dev/null 2>&1 &`
     as one shell command, and read the file once it is not empty.
 - Speed over depth: in a call use low reasoning effort (for Claude Code, start the session at low effort) and

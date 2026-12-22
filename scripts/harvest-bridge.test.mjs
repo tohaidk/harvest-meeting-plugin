@@ -147,6 +147,29 @@ test('speak parts: part k+1 goes when part k starts (await_playback false on all
   }
 });
 
+test('a background job: every part of the result carries the job, and update-job goes through', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd, send) => {
+    wire.push(cmd);
+    send({ type: 'result', id: cmd.id, command: cmd.type, status: cmd.await_playback === false ? 'started' : 'completed' });
+  });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    const job = { id: 'j1', state: 'done' };
+    appendFileSync(b.cmd, JSON.stringify({ command: 'speak', text: LONG, job }) + '\n');
+    const speaks = () => wire.filter((c) => c.type === 'speak');
+    await wait(() => speaks().map((c) => c.text).join(' ') === LONG);
+    assert.ok(speaks().length >= 3 && speaks().every((c) => c.job?.id === 'j1' && c.job.state === 'done'));
+    appendFileSync(b.cmd, JSON.stringify({ command: 'update-job', job_id: 'j2', state: 'cancelled' }) + '\n');
+    await wait(() => wire.some((c) => c.type === 'update-job'));
+    const update = wire.find((c) => c.type === 'update-job');
+    assert.deepEqual([update.job_id, update.state], ['j2', 'cancelled']);
+  } finally {
+    b.child.kill(); g.server.close();
+  }
+});
+
 test('speak: an interrupted part drops the rest (speak.dropped); a cooldown retries only a first part, its rest waiting behind it', async () => {
   const wire = [];
   const g = await gateway(joined, (cmd, send) => {
