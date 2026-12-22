@@ -147,11 +147,12 @@ test('speak parts: part k+1 goes when part k starts (await_playback false on all
   }
 });
 
-test('a background job: every part of the result carries the job, and update-job goes through', async () => {
+test('a background job: every part of the result carries the job, update-job goes through, and job.result comes back', async () => {
   const wire = [];
   const g = await gateway(joined, (cmd, send) => {
     wire.push(cmd);
     send({ type: 'result', id: cmd.id, command: cmd.type, status: cmd.await_playback === false ? 'started' : 'completed' });
+    if (cmd.type === 'update-job') send({ type: 'job.result', job_id: 'j1', say_id: 's1', status: 'rejected', reason: 'hand_expired' });
   });
   const b = bridge(g.api);
   try {
@@ -165,6 +166,10 @@ test('a background job: every part of the result carries the job, and update-job
     await wait(() => wire.some((c) => c.type === 'update-job'));
     const update = wire.find((c) => c.type === 'update-job');
     assert.deepEqual([update.job_id, update.state], ['j2', 'cancelled']);
+    // A held result nobody heard reaches the agent as its own event.
+    await wait(() => b.events().some((e) => e.event === 'job.result'));
+    const { ts, ...ended } = b.events().find((e) => e.event === 'job.result');
+    assert.deepEqual(ended, { event: 'job.result', job_id: 'j1', say_id: 's1', status: 'rejected', reason: 'hand_expired' });
   } finally {
     b.child.kill(); g.server.close();
   }
