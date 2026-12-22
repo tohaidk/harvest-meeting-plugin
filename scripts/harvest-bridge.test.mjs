@@ -97,6 +97,8 @@ test('speak: short line held while people talk plays when quiet; long text is sp
     const ev = b.events();
     assert.equal(ev.filter((e) => e.event === 'speak.held').length, 1);
     assert.equal(ev.filter((e) => e.event === 'speak.deferred').length, chunks.length);
+    // One not-heard policy with the skill and the gateway: resend only when addressed again, at most once.
+    assert.ok(ev.filter((e) => e.event === 'speak.deferred').every((e) => /only when you are addressed again, at most once/.test(e.guidance)));
     assert.equal(ev.find((e) => e.name === 'Vadym')?.event, 'participant.joined');
     assert.ok(g.seen.http.length >= 2 && [...g.seen.http, ...g.seen.ws].every((h) => h === CLIENT), JSON.stringify(g.seen));
     assert.equal(g.seen.ws.length, 1);
@@ -253,6 +255,7 @@ test('user.message: --vad-timeout timer by default; --turn-window takes the serv
     await wait(() => said(windowed).length > 0);
     assert.deepEqual(said(windowed).map((e) => [e.speaker, e.text]), [['Vadym', 'Сколько стоит? В месяц.']]);
     assert.match(said(windowed)[0].hint, /acknowledgment/);
+    assert.match(said(windowed)[0].hint, /If you can answer at once, just answer/); // NY call 2026-12-21: no ack before an instant answer
   } finally { windowed.child.kill(); g.server.close(); }
 });
 
