@@ -259,7 +259,11 @@ const greet = (name) => {
 // (the body's video tiles, no UI action) once on open: each person not announced live is reported as
 // participant.joined {snapshot: true}.
 function reportSnapshot(participants) {
-  const people = Array.isArray(participants) ? participants.filter((p) => p && !p.is_self && p.name) : [];
+  if (!Array.isArray(participants)) return;
+  const people = participants.filter((p) => p && !p.is_self && p.name);
+  // Someone who left while the stream was down: forget them, so their rejoin is reported.
+  const here = new Set(people.map(personKey));
+  for (const keys of [joinedKeys, snapshotKeys]) for (const key of keys) if (!here.has(key)) keys.delete(key);
   for (const p of people) {
     const key = personKey(p);
     if (joinedKeys.has(key)) continue;

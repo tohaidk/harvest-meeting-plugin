@@ -628,6 +628,13 @@ test('people already in the call: a reopened stream brings the snapshot again; o
     g.seen.send({ type: 'meeting.participant_snapshot', participants: [anton, { participant_id: 'd/vadym', name: 'Vadym', is_self: false }] });
     await wait(() => of('participant.joined').length >= 2);
     assert.deepEqual(of('participant.joined').map((e) => e.name), ['Anton', 'Vadym']);
+    // Anton leaves while the stream is down: his rejoin on the same tile is reported.
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 2);
+    g.seen.send({ type: 'meeting.participant_snapshot', participants: [{ participant_id: 'd/vadym', name: 'Vadym', is_self: false }] });
+    g.seen.send({ type: 'meeting.participant_joined', event: 'joined', ...anton });
+    await wait(() => of('participant.joined').length >= 3);
+    assert.deepEqual(of('participant.joined').map((e) => e.name), ['Anton', 'Vadym', 'Anton']);
     assert.equal(of('greeting.prompt').length, 1);
     assert.deepEqual(posts, ['/v1/bots']);
   } finally { b.child.kill(); g.server.close(); }

@@ -81,6 +81,19 @@ test('after compaction SessionStart gives the agent the meeting; other sources a
   assert.deepEqual([hook({ hook_event_name: 'SessionStart', session_id: 's3', source: 'compact' }).stdout], ['']); // bridge gone
 });
 
+test('after compaction the text stays under 10,000 characters: the oldest transcript lines go first', async () => {
+  const b = await startBridge('s4');
+  const speaker = 'Dr. Maximiliane Konstantinopolskaya-Featherstonehaugh (Harvest, Warsaw office)';
+  for (let i = 1; i <= 20; i++) appendFileSync(b.events, JSON.stringify({ event: 'transcript.final', speaker, text: `line ${i} `.padEnd(200, 'x') }) + '\n');
+  const { stdout } = hook({ hook_event_name: 'SessionStart', session_id: 's4', source: 'compact' });
+  await b.stop();
+  assert.ok(stdout.length < 10000, `${stdout.length} characters`);
+  const kept = [...stdout.matchAll(/: line (\d+) x/g)].map((m) => Number(m[1]));
+  assert.ok(kept.length > 5 && kept.length < 20, `${kept.length} lines kept`);
+  assert.deepEqual(kept, Array.from({ length: kept.length }, (_, i) => 21 - kept.length + i)); // the newest, in order
+  assert.ok(stdout.includes(`Last ${kept.length} transcript lines:`) && stdout.includes('Behaviour:') && stdout.includes('tail -n 0'));
+});
+
 test('bridge leaves a state file another bridge (rejoin) already replaced', async () => {
   const b = await startBridge('s2');
   writeFileSync(b.state, JSON.stringify({ pid: process.pid, commands: b.commands }));
