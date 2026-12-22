@@ -286,13 +286,15 @@ const flushUserMessage = () => {
     hint: ACK_HINT });
   pending = [];
 };
-const turnTimeout = () => {
-  if (turnWindow) {
-    for (const p of pending) if (p.seq !== undefined) saidByFallback.add(p.seq);
-    // A server that sends no windows: do not make every later turn wait.
-    if (!windowSeen) turnWaitMs = vadTimeoutMs;
-  }
+const flushWithoutWindow = () => {
+  clearTimeout(mergeTimer);
+  if (turnWindow) for (const p of pending) if (p.seq !== undefined) saidByFallback.add(p.seq);
   flushUserMessage();
+};
+const turnTimeout = () => {
+  // A server that sends no windows: do not make every later turn wait.
+  if (turnWindow && !windowSeen) turnWaitMs = vadTimeoutMs;
+  flushWithoutWindow();
 };
 const windowPauseMs = flag('window-pause-ms');
 // Proxies on the way close a socket that is quiet for ~100 s (staging, 2026-12-22: nobody had joined yet, the stream
@@ -384,8 +386,8 @@ function openStream() {
     retries += 1;
     emit({ event: 'stream.closed', code, reason, retry_in_ms: retryInMs });
     // The window for these lines went with the stream.
-    clearTimeout(mergeTimer);
-    turnTimeout();
+    flushWithoutWindow();
+    failSpeaksInFlight();
     if (retryInMs === undefined) void finish('stream_closed');
     else setTimeout(() => { if (!ended) openStream(); }, retryInMs);
   }
@@ -467,6 +469,16 @@ function dropRest(cmd, reason) {
   speakRest.delete(cmd._g);
   if (rest.length) emit({ event: 'speak.dropped', reason, text: rest.map((part) => part.text).join(' ') });
   return rest;
+}
+/** The stream dropped: the results of the speaks in flight went with it. */
+function failSpeaksInFlight() {
+  for (const cmd of pendingSpeaks.values()) {
+    clearTimeout(cmd._timer);
+    emit({ event: 'command.error', reason: 'stream_closed', command: cmd.type, id: cmd.id,
+      guidance: 'The connection dropped before the result: this line may have been heard. Say it again only if asked.' });
+    dropRest(cmd, 'stream_closed');
+  }
+  pendingSpeaks.clear();
 }
 /** The agent cut its own line: nothing it said before goes out after the cut, a pending cooldown retry included. */
 function dropAllUnsent(reason) {

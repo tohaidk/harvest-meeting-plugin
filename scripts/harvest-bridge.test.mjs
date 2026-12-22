@@ -509,6 +509,43 @@ test('stream: dropped before anyone spoke, it resumes from the start; an expired
   } finally { b.child.kill(); g.server.close(); }
 });
 
+test('stream: a drop before any speech does not shorten the wait for the first window', async () => {
+  const g = await gateway(joined);
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  const lines = [{ seq: 1, speaker: 'Vadym', text: 'Claude, what is the capital' }, { seq: 2, speaker: 'Vadym', text: 'of France?' }];
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    g.seen.send({ type: 'transcript.final', is_self: false, ...lines[0] });
+    await new Promise((r) => setTimeout(r, 2000));
+    g.seen.send({ type: 'transcript.final', is_self: false, ...lines[1] });
+    await new Promise((r) => setTimeout(r, 500));
+    g.seen.send({ type: 'transcript.window', reason: 'pause', lines });
+    await wait(() => of('user.message').length > 0);
+    assert.deepEqual(of('user.message').map((e) => e.text), ['Claude, what is the capital of France?']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
+test('stream: a drop answers the speaks in flight at once and drops the rest of a long one', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd) => { if (cmd.type === 'speak') wire.push(cmd); });
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', id: 'short', text: 'Hi.' }) + '\n' + JSON.stringify({ type: 'speak', id: 'long', text: LONG }) + '\n');
+    await wait(() => wire.length === 2);
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    assert.deepEqual(of('command.error').map((e) => [e.id, e.command, e.reason]), [['short', 'speak', 'stream_closed'], ['long-0', 'speak', 'stream_closed']]);
+    assert.ok(of('command.error').every((e) => /may have been heard/.test(e.guidance)));
+    assert.deepEqual(of('speak.dropped').map((e) => e.reason), ['stream_closed']);
+    assert.equal(wire.length, 2); // nothing is sent again by itself
+  } finally { b.child.kill(); g.server.close(); }
+});
+
 test('stream: gone for good, the bot leaves after 5 retries', async () => {
   const methods = [];
   const g = await gateway((req) => { methods.push(req.method); return joined(req); });
