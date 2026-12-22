@@ -33,6 +33,7 @@ async function gateway(onHttp, onWsMessage = () => {}) {
       sock.write(Buffer.concat([Buffer.from(p.length < 126 ? [0x81, p.length] : [0x81, 126, p.length >> 8, p.length & 255]), p]));
     };
     seen.send = send;
+    seen.drop = () => sock.destroy();
     let buf = Buffer.alloc(0);
     sock.on('error', () => {});
     sock.on('data', (d) => {
@@ -456,6 +457,111 @@ test('user.message: a final whose own window was lost goes out with the next win
     final(3); window(3);
     await wait(() => said().length === 2);
     assert.deepEqual(said(), ['line 1. line 2.', 'line 3.']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
+const withEnv = (vars, start) => { Object.assign(process.env, vars); try { return start(); } finally { for (const k of Object.keys(vars)) delete process.env[k]; } };
+
+test('stream: an idle one gets a keepalive; a dropped one is reopened after the last line, the bot does not leave', async () => {
+  const methods = []; const wire = [];
+  const g = await gateway((req) => { methods.push(req.method); return joined(req); }, (cmd, send) => {
+    wire.push(cmd);
+    send({ type: 'result', id: cmd.id, command: cmd.type, status: 'failed', reason: 'unknown_command' });
+  });
+  const b = withEnv({ HARVEST_KEEPALIVE_MS: '100', HARVEST_STREAM_RETRY_MS: '50' }, () => bridge(g.api, ['--window-pause-ms', '700']));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  try {
+    await wait(() => wire.length >= 2);
+    assert.deepEqual(wire[0], { type: 'ping', id: 'keepalive' });
+    assert.equal(g.seen.wsUrl, '/v1/sessions/b1/stream?partials=false&window_pause_ms=700');
+    g.seen.send({ type: 'transcript.final', seq: 7, speaker: 'Vadym', text: 'Said before the drop.', is_self: false });
+    await wait(() => of('transcript.final').length === 1);
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    assert.equal(g.seen.wsUrl, '/v1/sessions/b1/stream?partials=false&window_pause_ms=700&cursor=7');
+    assert.deepEqual(of('stream.closed').map((e) => [e.code, e.retry_in_ms]), [[1006, 50]]);
+    assert.deepEqual(of('user.message').map((e) => e.text), ['Said before the drop.']); // its window is gone
+    const before = wire.length;
+    await wait(() => wire.length > before); // the new stream is kept alive too
+    assert.equal(of('command.error').length, 0); // the keepalive answers are not shown
+    assert.equal(of('call.bot_ready').length, 1);
+    assert.ok(!methods.includes('DELETE') && of('call.ended').length === 0);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
+test('stream: dropped before anyone spoke, it resumes from the start; an expired cursor resumes from the latest line', async () => {
+  const methods = [];
+  const g = await gateway((req) => { methods.push(req.method); return joined(req); });
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    assert.ok(!g.seen.wsUrl.includes('cursor='));
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    assert.match(g.seen.wsUrl, /&cursor=0$/);
+    // What the gateway sends when the lines after the cursor are no longer kept, then it closes the socket.
+    g.seen.send({ status: 'cursor_expired', cursor: 42, oldest_available_cursor: 12, type: 'session.ended', session_id: 'b1' });
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 2);
+    assert.match(g.seen.wsUrl, /&cursor=42$/);
+    assert.ok(!methods.includes('DELETE') && of('call.ended').length === 0 && of('session.ended').length === 0);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
+test('stream: a drop before any speech does not shorten the wait for the first window', async () => {
+  const g = await gateway(joined);
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  const lines = [{ seq: 1, speaker: 'Vadym', text: 'Claude, what is the capital' }, { seq: 2, speaker: 'Vadym', text: 'of France?' }];
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    g.seen.send({ type: 'transcript.final', is_self: false, ...lines[0] });
+    await new Promise((r) => setTimeout(r, 2000));
+    g.seen.send({ type: 'transcript.final', is_self: false, ...lines[1] });
+    await new Promise((r) => setTimeout(r, 500));
+    g.seen.send({ type: 'transcript.window', reason: 'pause', lines });
+    await wait(() => of('user.message').length > 0);
+    assert.deepEqual(of('user.message').map((e) => e.text), ['Claude, what is the capital of France?']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
+test('stream: a drop answers the speaks in flight at once and drops the rest of a long one', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd) => { if (cmd.type === 'speak') wire.push(cmd); });
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', id: 'short', text: 'Hi.' }) + '\n' + JSON.stringify({ type: 'speak', id: 'long', text: LONG }) + '\n');
+    await wait(() => wire.length === 2);
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 1);
+    assert.deepEqual(of('command.error').map((e) => [e.id, e.command, e.reason]), [['short', 'speak', 'stream_closed'], ['long-0', 'speak', 'stream_closed']]);
+    assert.ok(of('command.error').every((e) => /may have been heard/.test(e.guidance)));
+    assert.deepEqual(of('speak.dropped').map((e) => e.reason), ['stream_closed']);
+    assert.equal(wire.length, 2); // nothing is sent again by itself
+  } finally { b.child.kill(); g.server.close(); }
+});
+
+test('stream: gone for good, the bot leaves after 5 retries', async () => {
+  const methods = [];
+  const g = await gateway((req) => { methods.push(req.method); return joined(req); });
+  const b = withEnv({ HARVEST_STREAM_RETRY_MS: '20' }, () => bridge(g.api));
+  const of = (event) => b.events().filter((e) => e.event === event);
+  try {
+    await wait(() => of('call.bot_ready').length === 1);
+    g.server.removeAllListeners('upgrade');
+    g.server.on('upgrade', (_req, sock) => sock.destroy());
+    g.seen.drop();
+    await wait(() => of('call.ended').length === 1);
+    assert.deepEqual(of('stream.closed').map((e) => e.retry_in_ms), [20, 40, 80, 160, 320, undefined]);
+    assert.deepEqual(of('stream.closed').map((e) => e.code ?? e.reason), [1006, ...Array(5).fill('connect_failed')]);
+    assert.ok(of('stream.error').length >= 5);
+    assert.equal(of('call.ended')[0].reason, 'stream_closed');
+    assert.ok(methods.includes('DELETE'));
   } finally { b.child.kill(); g.server.close(); }
 });
 
