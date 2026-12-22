@@ -262,7 +262,8 @@ const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: fi
 // none resent). superseded is its own rule: the asker already said more, so answer both now.
 const NOT_HEARD_RULE = 'Nobody heard that reply. Say it again only when you are addressed again, at most once, '
   + 'shorter and together with anything new; otherwise drop it.';
-const SUPERSEDED_RULE = 'Rejected as superseded: answer its question together with the newer line, in one short reply now.';
+const SUPERSEDED_RULE = 'Rejected as superseded: answer its question together with the newer line, in one short reply now. ' +
+  'If you already answered the newer line, drop the rejected reply — say nothing more.';
 // What the agent should do about a speak that did not play; floor_timeout gets speak.held / speak.deferred instead.
 const speakGuidance = (r) => r.reason === 'superseded' ? SUPERSEDED_RULE
   : r.status === 'failed' || r.reason === 'stale' ? `Not played. ${NOT_HEARD_RULE}` : undefined;

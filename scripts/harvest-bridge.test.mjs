@@ -314,6 +314,7 @@ test('speak results carry the not-heard guidance: superseded = answer both now; 
     await wait(() => b.events().filter((e) => e.event === 'command.error').length >= 2);
     const [sup, stale] = b.events().filter((e) => e.event === 'command.error');
     assert.match(sup.guidance, /^Rejected as superseded: answer its question together with the newer line/);
+    assert.match(sup.guidance, /If you already answered the newer line, drop the rejected reply — say nothing more\.$/);
     assert.match(stale.guidance, /only when you are addressed again, at most once/);
   } finally { b.child.kill(); g.server.close(); }
 });
