@@ -97,6 +97,9 @@ Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`
 `lower-hand`, `reaction` (`emoji`), `interrupt`/`audio.clear`, `participants`, `screenshot.take`,
 `screenshare.start|swap|stop`, `camera-page` (`url` or `null`), `tasks.set` (`tasks`), `set_state`
 (`state`), `mic` (`action`: on|off|toggle), `update-job` (`job_id`, `state`), `inject.natural`, `admit-waiting`, `leave`.
+`thinking` (`eta_s`, 1-60, optional): your answer needs a few seconds more; the tile thinks and counts down until you
+speak. `pass`: you will not answer the line that waits, so the thinking and waiting sounds stop. You need neither when you
+answer at once. An older server answers `unknown_command`; ignore that.
 `tasks.set` is visible to everyone in the call: no names, amounts or private details.
 Each gets `command.ack` or `command.error`. A `speak` over 270 characters is split at sentence ends; the parts play in
 order with no gap, and if one is not played (or you send `interrupt`) the rest is dropped.
