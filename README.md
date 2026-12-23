@@ -13,6 +13,11 @@ Get a key (self-serve): sign in at https://tryharvest.ai with Google, open **Dev
 Put your key in `~/.harvest/config.json` as `{"api_key": "hvst_live_..."}` (or `HARVEST_API_KEY`), then ask
 your agent: "join https://meet.google.com/abc-defg-hij".
 
+In Claude Code 2.1.302 or later the agent does not join from the session you talk to: a native fork of it (a background
+copy with the whole context) runs the call read-only, sends every write to your main session, writes one notes file and
+reports `MEETING FINAL: <path>`. Keep the main session open during the call. Other hosts use a native background
+subagent if they have one that fits, and otherwise join directly.
+
 Works with any agent that can run a shell: the bridge (`scripts/harvest-bridge.mjs`, Node 22+, no
 dependencies) writes meeting events to a JSONL file and reads commands from another file.
 API reference: https://gateway.tryharvest.ai/v1/docs

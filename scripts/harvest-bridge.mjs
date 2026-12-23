@@ -144,7 +144,12 @@ const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 if (sessionId) {
   const stateFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.json`);
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
-  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl }));
+  // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
+  const runnerFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.runner.json`);
+  let runner = {};
+  try { runner = JSON.parse(readFileSync(runnerFile, 'utf8')); rmSync(runnerFile); } catch { /* not noted */ }
+  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
+    ...('agent_id' in runner ? { agent_id: runner.agent_id } : {}) })); // null: the main session
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
   process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
 }

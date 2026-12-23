@@ -81,6 +81,73 @@ test('after compaction SessionStart gives the agent the meeting; other sources a
   assert.deepEqual([hook({ hook_event_name: 'SessionStart', session_id: 's3', source: 'compact' }).stdout], ['']); // bridge gone
 });
 
+const NOTE = join(scriptsDir, 'note-runner.mjs');
+const command = `cd /x && node ${join(scriptsDir, 'harvest-bridge.mjs')} ${URL_}`;
+const note = (session_id, agent, cmd = command) => spawnSync(process.execPath, [NOTE],
+  { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id, tool_name: 'Bash', tool_input: { command: cmd }, ...agent }), env, encoding: 'utf8' });
+const compacted = (session_id, agent) => hook({ session_id, ...agent, hook_event_name: 'SessionStart', source: 'compact' }).stdout;
+
+for (const agent_type of ['fork', 'general-purpose']) {
+  test(`a ${agent_type} subagent runs the call: only that agent id speaks and gets the meeting back, with its brief`, async () => {
+    const session = `runner-${agent_type}`;
+    const runner = { agent_id: 'a1', agent_type };
+    assert.deepEqual([note(session, runner).status, note(session, { agent_id: 'a9', agent_type }, 'node other.mjs').status], [0, 0]);
+    const b = await startBridge(session);
+    assert.equal(JSON.parse(readFileSync(b.state, 'utf8')).agent_id, 'a1');
+    assert.equal(existsSync(join(bridges, `${session}.runner.json`)), false); // the note is for one bridge
+
+    // The main session, another fork and a helper say nothing in the room.
+    const others = [{}, { agent_id: 'a2', agent_type: 'fork' }, { agent_id: 'a3', agent_type: 'general-purpose' }];
+    for (const agent of others) for (const event of ['PreCompact', 'PostCompact']) hook({ session_id: session, ...agent, hook_event_name: event });
+    assert.equal(readFileSync(b.commands, 'utf8'), '');
+    assert.deepEqual(others.slice(1).map((agent) => compacted(session, agent)), ['', '']);
+
+    // Without agent_id it is the main session, or the fork if Claude Code left the id out: the text is right for both.
+    const brief = join(scriptsDir, '..', 'skills', 'harvest-meeting', 'fork-brief.md');
+    const either = compacted(session, {});
+    for (const want of [URL_, 'agent a1', 'If you are the main session: the call belongs to the fork', 'If you are that fork', brief, 'READ ONLY', b.events, b.commands]) {
+      assert.ok(either.includes(want), `missing: ${want}`);
+    }
+    assert.ok(existsSync(brief));
+
+    for (let i = 1; i <= 20; i++) appendFileSync(b.events, JSON.stringify({ event: 'transcript.final', speaker: 'Anton', text: `line ${i} `.padEnd(200, 'x') }) + '\n');
+    const fork = compacted(session, runner);
+    for (const want of ['You are the meeting fork', 'Re-read your brief now', brief, 'READ ONLY', 'Do not join again', 'line 20 x']) assert.ok(fork.includes(want), `missing: ${want}`);
+    assert.ok(fork.length < 10000, `${fork.length} characters`);
+    hook({ session_id: session, ...runner, hook_event_name: 'PreCompact' });
+    assert.ok(readFileSync(b.commands, 'utf8').includes('compressing my memory'));
+    await b.stop();
+  });
+}
+
+test("the main session runs the call: a helper subagent's compaction is not the meeting's", async () => {
+  note('s6', {});
+  const b = await startBridge('s6');
+  const helper = { agent_id: 'a2', agent_type: 'general-purpose' };
+  hook({ hook_event_name: 'PreCompact', session_id: 's6', ...helper });
+  assert.equal(readFileSync(b.commands, 'utf8'), '');
+  assert.equal(compacted('s6', helper), '');
+  assert.ok(!compacted('s6', {}).includes('You are the meeting fork'));
+  await b.stop();
+});
+
+test('nobody noted who started the bridge: a compacted subagent gets the text that fits every agent, and says nothing', async () => {
+  const b = await startBridge('s7');
+  const text = compacted('s7', { agent_id: 'a1', agent_type: 'fork' });
+  assert.ok(text.includes('If you are that fork') && text.includes('If you are another subagent'), text);
+  assert.ok(compacted('s7', {}).includes('If you handed this call to a meeting fork'));
+  hook({ session_id: 's7', agent_id: 'a1', agent_type: 'fork', hook_event_name: 'PreCompact' });
+  assert.equal(readFileSync(b.commands, 'utf8'), '');
+  await b.stop();
+});
+
+test('note-runner ignores junk and never blocks', () => {
+  const junk = spawnSync(process.execPath, [NOTE], { input: 'not json', env, encoding: 'utf8' });
+  assert.deepEqual([junk.status, junk.stdout], [0, '']);
+  assert.equal(note('../evil', {}).status, 0);
+  assert.equal(existsSync(join(home, '.harvest', 'evil.runner.json')), false);
+});
+
 test('after compaction the text stays under 10,000 characters: the oldest transcript lines go first', async () => {
   const b = await startBridge('s4');
   const speaker = 'Dr. Maximiliane Konstantinopolskaya-Featherstonehaugh (Harvest, Warsaw office)';

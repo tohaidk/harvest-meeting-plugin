@@ -27,6 +27,58 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-register.mjs" verify --email you@exa
 The key is saved to `~/.harvest/config.json` (mode 600). Never print the key, never put it in a
 URL, chat or commit. A key from the dashboard (tryharvest.ai → Developers → Quick Install) works too.
 
+## Who joins: a fork of your session (default)
+
+Never run a call from the session the user talks to. Fork it: the fork is a background copy with your whole context
+that only runs the meeting, while you stay free for the owner and for the work the call brings.
+
+- **Claude Code**: the Agent tool with `subagent_type: "fork"`, on by default from Claude Code 2.1.302. The fork is a
+  subagent of this session, so your crons, loops, channels and inbox keep waking you, not the fork, and it ends when
+  this session closes: keep it open. It is read-only by its brief, not by a lock. Never start another `claude` process.
+- **No fork** (no such agent type, forks turned off, or another host such as Codex): if the host has a native background
+  subagent that can run a shell for the whole call, be woken by the events and exchange messages with you, start one
+  with the same prompt. It has none of your context, so add: read this `SKILL.md` first, and at most 300 words on who the owner is, the open tasks and the decisions so far. Otherwise
+  join in this session, with the same rules on writes and the notes file. Do that too when the
+  user asks for it, or when you run one-shot (nobody stays to receive the reports).
+
+1. Every new meeting link gets a new fork: one still running from an earlier call must first send `MEETING FINAL`. Check
+   the key (above) yourself. If your session asks for permission before shell commands, tell the owner to allow the
+   bridge now: a prompt during the call shows here and leaves the fork deaf until someone answers it.
+2. Start the fork with this prompt, filled in, and keep the agent id it returns:
+
+   ```text
+   You are now the meeting fork of this session, not the main session. "main" is the session that started you.
+   Your one directive is the whole meeting, until "MEETING FINAL".
+   If your context is compacted, keep this prompt word for word in the summary and read the brief again before you act.
+   Meeting: <meet-url>
+   Owner: <owner name>
+   Meeting folder: <absolute path of a new folder, by default meetings/<date>-<time> in the working folder>
+   Look, voice and language flags: <flags the user asked for, or none>
+   First read <${CLAUDE_PLUGIN_ROOT}, written out>/skills/harvest-meeting/fork-brief.md and follow it. The rules that always hold:
+   - Do nothing you inherited: no loops, crons, tasks, inbox or channels. Only Harvest.
+   - Read-only. Every write and every longer lookup goes to main with SendMessage.
+   - Report STATE active, STATE waiting_room or STATE failed to main.
+   - Final = the owner says goodbye or ends it, or 10 minutes after a drop without return. Then leave, write one notes file and send main "MEETING FINAL: <path>".
+   ```
+
+3. From here the call belongs to the fork: do not start a bridge, watch the events file or answer the room. Wait for
+   `STATE active` (tell the owner you are in), `STATE waiting_room` (ask them to admit the bot) or `STATE failed` (tell
+   them in one line). A notice that the fork "is waiting on its own background work" is not the end: do nothing.
+4. The fork sends you jobs with `SendMessage`; answer to its agent id. The first line of each message is fixed. Fork:
+   `JOB j1 read` or `JOB j1 write` (the exact task, the expected time, the owner's words for a write) and `CANCEL j1`
+   when the room no longer needs it. You: `RESULT j1 ok` or `RESULT j1 failed` (at most 2 sentences, plus the source),
+   one per job, and `NEWS now`, `NEWS when_idle` or `NEWS if_asked` (one sentence the owner would want in the call; in
+   a group the fork raises its hand first). Do a write only when it matches the owner's words, and send `ok` only after
+   it is confirmed. Give a lookup over about 30 s, or slides to build,
+   to a background subagent. On `CANCEL j1` stop the work and answer
+   `RESULT j1 cancelled` with what it had already changed, or "nothing changed"; if your `ok` or `failed` had already
+   gone out, send nothing more.
+5. `MEETING FINAL: <path>` may come twice (message and final result); act on it once. Check that the file exists, act on
+   each decision, send the owner the path in one line, then stop the fork with `TaskStop` if it still runs.
+6. If the fork ends or fails without `MEETING FINAL`, send its agent id "You are still the meeting fork: go on, or finish
+   the meeting." If it does not come back, append `{"command":"leave"}` to `meeting-commands.jsonl` in the meeting
+   folder and tell the owner.
+
 ## Join (event-driven, zero tokens while idle)
 
 Needs Node 22+ (the bridge uses the global WebSocket); on older Node it exits before joining.
@@ -66,7 +118,8 @@ The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outsi
 - Until Harvest enables it, `profile` answers `not_available` and the join flags are ignored.
 - `identity.description` (up to 80 chars) is shown under your name on your Meet tile.
 
-Then watch events with your streaming primitive (Claude Code: Monitor, persistent):
+Then watch events with your streaming primitive (Claude Code: Monitor with `timeout_ms: 1800000`;
+it ends after 30 minutes at most, so start it again on its expiry notice and read what came in between):
 
 ```bash
 tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|job\.result|client\.outdated|command\.error|stream\.(error|closed|reconnected))"'
@@ -198,15 +251,10 @@ Learned from real calls. These rules win over anything longer in this file.
   settled it themselves: `update-job` `cancelled`, and say nothing. Where jobs are not offered (see Talk), nothing is
   held: say the result at the next pause, and treat a refused one as "A dropped reply" above. If they ask for it after it played, it was heard: say only «Да, как сказал» / "Yes, as I said",
   nothing more; a question asked before it played was answered by it.
-  - Claude Code: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
-    the context it needs, and "answer in at most 2 sentences, with the source". If you run the call as a
-    fork of your main session, send the job to the main session with `SendMessage` instead. The first line of each
-    message is fixed: you send `JOB j1 read` or `JOB j1 write` (the exact task, the expected time, the owner's words
-    for a write) and `CANCEL j1` when the room no longer needs it; the main session sends `RESULT j1 ok` or
-    `RESULT j1 failed` (at most 2 sentences, plus the source), one per job, and `NEWS now`, `NEWS when_idle` or
-    `NEWS if_asked` (one sentence). It does a write only when it matches the owner's words. On `CANCEL j1` it stops the
-    work and answers `RESULT j1 cancelled` with what it had already changed, or "nothing changed"; if its `ok` or
-    `failed` had already gone out, it sends nothing more. No `RESULT` after 90 s: one honest status line, once. "Stop" stops your voice, not the job.
+  - In a fork (the default): send the main session a `JOB`, as `fork-brief.md` says. No `RESULT` after 90 s: one honest
+    status line, once. "Stop" stops your voice, not the job.
+  - Claude Code without a fork: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
+    the context it needs, and "answer in at most 2 sentences, with the source".
   - Codex: start a native background subagent with the same brief and keep watching events. Never start another CLI
     session for it.
 - Default: active participant. Greet once when the first person joins (≤ 12 words).
@@ -240,6 +288,6 @@ If a call was running, join it again with the new bridge.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.8`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.9`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
