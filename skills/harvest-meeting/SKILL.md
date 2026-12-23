@@ -157,8 +157,8 @@ Learned from real calls. These rules win over anything longer in this file.
 - **Only a `speak` command is heard.** An answer you only write as text in your own turn reaches nobody.
 - **Speak first, think later.** The person is waiting in silence. If a `user.message` for you needs a lookup, a tool,
   or more than a few seconds, send one `speak` of 1-3 words at once ("Let me check." / «Сейчас посмотрю.»), before you
-  think, plan, read a file or call a tool. Then work, then answer. If you can answer now, the answer is your first
-  command, no ack. Keep thinking minimal: use low reasoning effort during the call (Claude Code: start the session at
+  think, plan, read a file or call a tool. Then work, then answer. If you will hand it off (over about 5 s), put `job`
+  on this ack; never send a second ack. If you can answer now, the answer is your first command, no ack. Keep thinking minimal: use low reasoning effort during the call (Claude Code: start the session at
   low effort) and do not draft or polish a reply. No stalling fillers
   ("Hmm, let me think", «Хм, надо подумать», «Ага», "Give me a bit"), and no second "Yes?" / «Да?» after
   Harvest already said it. With `--voice-strategy realtime` the bot speaks for itself: answer `agent.request`
@@ -195,8 +195,8 @@ Learned from real calls. These rules win over anything longer in this file.
   sends it to the main session), and keep watching events. When the result arrives, `speak` it in 1-2 sentences with
   the same id and `state: "done"`, also if it failed. Harvest holds it until the room is free, so do not resend it;
   `job.result` says whether it was heard. If rejected, keep it for when someone asks. No longer needed, or people
-  settled it themselves: `update-job` `cancelled`, and say nothing. If jobs are not offered, say the same lines
-  without `job`. If they ask for it after it played, it was heard: say only «Да, как сказал» / "Yes, as I said",
+  settled it themselves: `update-job` `cancelled`, and say nothing. Where jobs are not offered (see Talk), nothing is
+  held: say the result at the next pause, and treat a refused one as "A dropped reply" above. If they ask for it after it played, it was heard: say only «Да, как сказал» / "Yes, as I said",
   nothing more; a question asked before it played was answered by it.
   - Claude Code: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
     the context it needs, and "answer in at most 2 sentences, with the source". If you run the call as a
@@ -207,8 +207,8 @@ Learned from real calls. These rules win over anything longer in this file.
     `NEWS if_asked` (one sentence). It does a write only when it matches the owner's words. On `CANCEL j1` it stops the
     work and answers `RESULT j1 cancelled` with what it had already changed, or "nothing changed"; if its `ok` or
     `failed` had already gone out, it sends nothing more. No `RESULT` after 90 s: one honest status line, once. "Stop" stops your voice, not the job.
-  - Codex: run `codex exec --ephemeral -o /tmp/harvest-job-<n>.txt "<task and context>" > /dev/null 2>&1 &`
-    as one shell command, and read the file once it is not empty.
+  - Codex: start a native background subagent with the same brief and keep watching events. Never start another CLI
+    session for it.
 - Default: active participant. Greet once when the first person joins (≤ 12 words).
 - Share a page only when someone asks to see something, and share what they asked for. A question about
   a page you already share is not a request: answer it, and share again only if asked. Never reuse a
