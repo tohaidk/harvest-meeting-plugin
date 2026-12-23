@@ -358,6 +358,21 @@ test('release: marketplace.json and the skill REST header name the plugin.json v
   assert.ok(readFileSync(join(root, 'skills', 'harvest-meeting', 'SKILL.md'), 'utf8').includes(`X-Harvest-Client: ${CLIENT}\``));
 });
 
+test('fork: the skill and the brief share one message contract and start no second Claude process', () => {
+  const dir = join(scriptsDir, '..', 'skills', 'harvest-meeting');
+  const skill = readFileSync(join(dir, 'SKILL.md'), 'utf8');
+  const brief = readFileSync(join(dir, 'fork-brief.md'), 'utf8');
+  for (const text of ['JOB j1 read', 'JOB j1 write', 'CANCEL j1', 'RESULT j1 ok', 'RESULT j1 failed', 'RESULT j1 cancelled', 'NEWS now',
+    'NEWS when_idle', 'NEWS if_asked', 'STATE active', 'STATE waiting_room', 'STATE failed', 'MEETING FINAL: <path>', '10 minutes after',
+    'timeout_ms: 1800000', 'meeting-commands.jsonl', '--fork']) {
+    assert.ok(skill.includes(text), `SKILL.md lacks ${text}`);
+    assert.ok(brief.includes(text), `fork-brief.md lacks ${text}`);
+  }
+  for (const text of ['subagent_type: "fork"', 'skills/harvest-meeting/fork-brief.md', '2.1.302', 'TaskStop', 'join in this session']) assert.ok(skill.includes(text), text);
+  for (const text of ['READ ONLY', 'to: "main"', 'verbatim', 'filler lines can echo back', 'is NOT a yes']) assert.ok(brief.includes(text), text);
+  for (const text of [skill, brief]) assert.doesNotMatch(text, /claude (?:-p|--bg|--resume)|--fork-session|\btmux\b|codex exec/);
+});
+
 test('look and voice: flags go on the join; `profile` saves them with PATCH /v1/profile', async () => {
   const seen = [];
   const server = createServer((req, res) => {

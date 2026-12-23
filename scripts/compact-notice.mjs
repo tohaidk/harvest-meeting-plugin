@@ -5,6 +5,8 @@
 //   (Anton, 2026-12-08, HAR-501). No stdout here: PreCompact stdout becomes summary instructions.
 // - SessionStart "compact": stdout becomes context, so the compacted agent knows it is still in the
 //   meeting and how to act there (Anton, 2026-12-09, HAR-556).
+// - A fork of the main session (bridge --fork) shares its session id. Only the agent that runs the call speaks or gets
+//   the meeting back; the compacted main session only hears that its fork is still in there.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +35,7 @@ function context(state) {
 The bridge is still running (pid ${state.pid}) and the bot is still in the call. Do not join again and do not start another bridge.
 - Events file: ${state.events}
 - Commands file: ${state.commands} (append one JSON line, e.g. {"command":"tts.speak","text":"..."})
-- Your Monitor on the events file normally survives compaction. Only if no Monitor watches it any more, re-arm it (persistent):
+- Your Monitor on the events file normally survives compaction. Only if no Monitor watches it any more, re-arm it (timeout_ms 1800000):
   ${monitor}
 - If the last thing said to you is still unanswered, answer it now; otherwise keep listening.
 
@@ -47,10 +49,20 @@ ${said.join('\n') || '(none yet)'}
   return text();
 }
 
+const MAIN_CONTEXT = (state) => `Your context was just compacted. Your meeting fork is STILL IN A LIVE HARVEST MEETING: ${state.url}
+The call belongs to the fork: do not join, do not start a bridge, do not watch ${state.events} and do not answer the room.
+Answer its JOB messages with one RESULT each, and wait for "MEETING FINAL: <path>" (harvest-meeting skill, "Who joins").
+`;
+
 try {
   const input = JSON.parse(readFileSync(0, 'utf8'));
   const state = JSON.parse(readFileSync(join(homedir(), '.harvest', 'bridges', `${input.session_id}.json`), 'utf8'));
   process.kill(state.pid, 0); // throws when the bridge is gone
+  const runsTheCall = state.fork ? input.agent_type === 'fork' : !input.agent_id;
+  if (!runsTheCall) {
+    if (state.fork && !input.agent_id && input.hook_event_name === 'SessionStart' && input.source === 'compact') process.stdout.write(MAIN_CONTEXT(state));
+    process.exit(0);
+  }
   if (input.hook_event_name === 'SessionStart' && input.source === 'compact' && state.events) process.stdout.write(context(state));
   for (const cmd of NOTICE[input.hook_event_name] ?? []) appendFileSync(state.commands, JSON.stringify(cmd) + '\n');
 } catch { /* no active meeting */ }
