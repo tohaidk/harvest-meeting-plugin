@@ -69,7 +69,7 @@ The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outsi
 Then watch events with your streaming primitive (Claude Code: Monitor, persistent):
 
 ```bash
-tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|client\.outdated|command\.error|stream\.(error|closed|reconnected))"'
+tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|job\.result|client\.outdated|command\.error|stream\.(error|closed|reconnected))"'
 ```
 
 `--line-buffered` is required. `-s 0.1` makes GNU tail (Linux, Git Bash) check every 0.1 s, not every second;
@@ -190,10 +190,14 @@ Learned from real calls. These rules win over anything longer in this file.
 - **Chat only when asked**: a link, a code or a list someone requested; never post on your own.
 - **Leave only after the person finishes.** On "you can go" / «можешь выходить», wait until they stop
   talking, say a goodbye of at most 5 words, then leave.
-- **Stay responsive: delegate long work.** The session that talks must keep listening. Anything longer than
-  one quick tool call runs elsewhere: ack, hand it off, keep watching events, and say the result once, in one
-  line, when it arrives. If they ask for it after it played, it was heard: say only «Да, как сказал» / "Yes,
-  as I said", nothing more; a question asked before it played was answered by it.
+- **Stay responsive: hand off work over about 5 s.** The session that talks must keep listening. `speak` a 1-3 word
+  ack with `job` `{id (new per task), state: "start", eta_s}`, hand the task to a background subagent or job (a fork
+  sends it to the main session), and keep watching events. When the result arrives, `speak` it in 1-2 sentences with
+  the same id and `state: "done"`, also if it failed. Harvest holds it until the room is free, so do not resend it;
+  `job.result` says whether it was heard. If rejected, keep it for when someone asks. No longer needed, or people
+  settled it themselves: `update-job` `cancelled`, and say nothing. If jobs are not offered, say the same lines
+  without `job`. If they ask for it after it played, it was heard: say only «Да, как сказал» / "Yes, as I said",
+  nothing more; a question asked before it played was answered by it.
   - Claude Code: start a background subagent (Agent tool, `run_in_background: true`) with the exact task,
     the context it needs, and "answer in at most 2 sentences, with the source". If you run the call as a
     fork of your main session, send the job to the main session with `SendMessage` instead. The first line of each
@@ -203,8 +207,6 @@ Learned from real calls. These rules win over anything longer in this file.
     `NEWS if_asked` (one sentence). It does a write only when it matches the owner's words. On `CANCEL j1` it stops the
     work and answers `RESULT j1 cancelled` with what it had already changed, or "nothing changed"; if its `ok` or
     `failed` had already gone out, it sends nothing more. No `RESULT` after 90 s: one honest status line, once. "Stop" stops your voice, not the job.
-  - Speak the ack with `job` `start` and the result with `job` `done` (see Talk). If people settled it themselves,
-    send `update-job` `cancelled` and say nothing.
   - Codex: run `codex exec --ephemeral -o /tmp/harvest-job-<n>.txt "<task and context>" > /dev/null 2>&1 &`
     as one shell command, and read the file once it is not empty.
 - Default: active participant. Greet once when the first person joins (≤ 12 words).
@@ -238,6 +240,6 @@ If a call was running, join it again with the new bridge.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.6`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.8`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
