@@ -49,6 +49,7 @@ that only runs the meeting, while you stay free for the owner and for the work t
    ```text
    You are now the meeting fork of this session, not the main session. "main" is the session that started you.
    Your one directive is the whole meeting, until "MEETING FINAL".
+   If your context is compacted, keep this prompt word for word in the summary and read the brief again before you act.
    Meeting: <meet-url>
    Owner: <owner name>
    Meeting folder: <absolute path of a new folder, by default meetings/<date>-<time> in the working folder>
