@@ -364,7 +364,7 @@ test('fork: the skill and the brief share one message contract and start no seco
   const brief = readFileSync(join(dir, 'fork-brief.md'), 'utf8');
   for (const text of ['JOB j1 read', 'JOB j1 write', 'CANCEL j1', 'RESULT j1 ok', 'RESULT j1 failed', 'RESULT j1 cancelled', 'NEWS now',
     'NEWS when_idle', 'NEWS if_asked', 'STATE active', 'STATE waiting_room', 'STATE failed', 'MEETING FINAL: <path>', '10 minutes after',
-    'timeout_ms: 1800000', 'meeting-commands.jsonl', '--fork']) {
+    'timeout_ms: 1800000', 'meeting-commands.jsonl']) {
     assert.ok(skill.includes(text), `SKILL.md lacks ${text}`);
     assert.ok(brief.includes(text), `fork-brief.md lacks ${text}`);
   }

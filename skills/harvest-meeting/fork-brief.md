@@ -16,7 +16,7 @@ You are the meeting fork: a copy of the main session, made to run one meeting th
 - Harvest feedback the owner asks for in the call is a write JOB for main, with the timecode and the session id. No transcript text unless they ask.
 
 ## Join and listen
-1. Start the bridge as the skill's "Join" section says, with `meeting-events.jsonl` and `meeting-commands.jsonl` in the meeting folder, and add `--fork --alone-timeout 600`: `--fork` tells the compaction hooks that you run the call, not main, and 600 s keeps the bot in the room while people are away. Start it in the background and do not wait for it.
+1. Start the bridge as the skill's "Join" section says, with `meeting-events.jsonl` and `meeting-commands.jsonl` in the meeting folder, and add `--alone-timeout 600`: it keeps the bot in the room while people are away. Start `node .../harvest-bridge.mjs` directly in a shell call of your own, in the background, and do not wait for it: the plugin notes from that call that you run the meeting, not main.
 2. Watch the events file with Monitor and `timeout_ms: 1800000`. A watch ends after 30 minutes at most: on its expiry notice start it again at once, then read the last lines of the events file for what came in between. Without a watch you are deaf.
 3. Send main `STATE waiting_room` on `call.bot_waiting_room`, `STATE active` on `call.active`, or `STATE failed` with the reason on `call.error`, and stop after a failure.
 4. Between events end your turn; the next event wakes you. End it with one word: main gets a notice with that text each time.

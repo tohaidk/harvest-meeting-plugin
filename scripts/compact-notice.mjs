@@ -5,11 +5,14 @@
 //   (Anton, 2026-12-08, HAR-501). No stdout here: PreCompact stdout becomes summary instructions.
 // - SessionStart "compact": stdout becomes context, so the compacted agent knows it is still in the
 //   meeting and how to act there (Anton, 2026-12-09, HAR-556).
-// - A fork of the main session (bridge --fork) shares its session id. Only the agent that runs the call speaks or gets
-//   the meeting back; the compacted main session only hears that its fork is still in there.
+// - A subagent (a fork of the main session) shares its session id. The bridge state names the agent that started it, and
+//   only that agent speaks or gets the meeting back. SessionStart "compact" does fire inside a subagent (seen in Claude
+//   Code 2.1.348-2.1.356); that its input carries agent_id there is documented only in general. So an input without
+//   agent_id, during a call a subagent runs, may be either one: it stays silent in the room and gets text right for both.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const NOTICE = {
   PreCompact: [{ type: 'speak', text: "One moment, I'm compressing my memory." }, { type: 'set_state', state: 'thinking' }],
@@ -17,6 +20,9 @@ const NOTICE = {
 };
 const TRANSCRIPT_LINES = 20;
 const LINE_CHARS = 200;
+// A compacted subagent keeps only a summary of its brief.
+const FORK_RULES = `Re-read your brief now, before anything else: ${fileURLToPath(new URL('../skills/harvest-meeting/fork-brief.md', import.meta.url))}
+  READ ONLY: every write and every longer lookup is a JOB for main (SendMessage to "main"). Act on nothing you inherited from the main session.`;
 const MAX_CHARS = 9999; // from 10,000 on, Claude Code shows the agent only a 2k preview of a hook's output
 
 // What the compacted agent needs: the meeting, its files, how to listen again, how to behave, what was said.
@@ -32,6 +38,7 @@ function context(state) {
     }).slice(-TRANSCRIPT_LINES).map((e) => `${e.is_self ? 'you' : e.speaker || '?'}: ${String(e.text).slice(0, LINE_CHARS)}`);
   } catch { /* no events yet */ }
   const text = () => `Your context was just compacted. You are STILL IN A LIVE HARVEST MEETING (harvest-meeting skill): ${state.url}
+${state.agent_id ? `You are the meeting fork. ${FORK_RULES}` : 'If you handed this call to a meeting fork, or are a subagent that does not run it, leave the call alone and ignore the rest.'}
 The bridge is still running (pid ${state.pid}) and the bot is still in the call. Do not join again and do not start another bridge.
 - Events file: ${state.events}
 - Commands file: ${state.commands} (append one JSON line, e.g. {"command":"tts.speak","text":"..."})
@@ -49,21 +56,25 @@ ${said.join('\n') || '(none yet)'}
   return text();
 }
 
-const MAIN_CONTEXT = (state) => `Your context was just compacted. Your meeting fork is STILL IN A LIVE HARVEST MEETING: ${state.url}
-The call belongs to the fork: do not join, do not start a bridge, do not watch ${state.events} and do not answer the room.
-Answer its JOB messages with one RESULT each, and wait for "MEETING FINAL: <path>" (harvest-meeting skill, "Who joins").
+// For an agent we cannot place (no agent_id in the input, or no note of who started the bridge): each finds its own line.
+const MAIN_OR_FORK = (state) => `Your context was just compacted. A subagent of this session (${state.agent_id ? `agent ${state.agent_id}` : 'not noted which'}), the meeting fork, is STILL IN A LIVE HARVEST MEETING: ${state.url}
+- If you are the main session: the call belongs to the fork. Do not join, do not start a bridge, do not watch the events file and do not answer the room. Answer its JOB messages with one RESULT each, and wait for "MEETING FINAL: <path>" (harvest-meeting skill, "Who joins").
+- If you are that fork (your prompt began "You are now the meeting fork"): you are still in the call. ${FORK_RULES}
+  Events file: ${state.events}
+  Commands file: ${state.commands}
+- If you are another subagent: ignore this and go on with your task.
 `;
 
 try {
   const input = JSON.parse(readFileSync(0, 'utf8'));
   const state = JSON.parse(readFileSync(join(homedir(), '.harvest', 'bridges', `${input.session_id}.json`), 'utf8'));
   process.kill(state.pid, 0); // throws when the bridge is gone
-  const runsTheCall = state.fork ? input.agent_type === 'fork' : !input.agent_id;
-  if (!runsTheCall) {
-    if (state.fork && !input.agent_id && input.hook_event_name === 'SessionStart' && input.source === 'compact') process.stdout.write(MAIN_CONTEXT(state));
+  const compacted = input.hook_event_name === 'SessionStart' && input.source === 'compact';
+  if ((input.agent_id ?? '') !== (state.agent_id ?? '')) {
+    if (compacted && (!input.agent_id || state.agent_id === undefined)) process.stdout.write(MAIN_OR_FORK(state));
     process.exit(0);
   }
-  if (input.hook_event_name === 'SessionStart' && input.source === 'compact' && state.events) process.stdout.write(context(state));
+  if (compacted && state.events) process.stdout.write(context(state));
   for (const cmd of NOTICE[input.hook_event_name] ?? []) appendFileSync(state.commands, JSON.stringify(cmd) + '\n');
 } catch { /* no active meeting */ }
 process.exit(0);

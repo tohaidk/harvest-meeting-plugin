@@ -25,7 +25,6 @@
 //   --window-pause-ms MS      server transcript.window pause (150-1500; default is the server's)
 //   --turn-window             user.message on the server's transcript.window (the default; with --vad-timeout, that
 //                             timer is only the fallback for a server that sends no windows, default 1.25)
-//   --fork                    a Claude Code fork of the main session runs this call (compact-notice.mjs reads it)
 //   --output / --events FILE  events file (JSON lines); events are also printed to stdout
 //   --commands FILE           commands file (JSON lines); stdin lines work too
 //   --api URL                 default https://gateway.tryharvest.ai/v1
@@ -145,8 +144,12 @@ const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 if (sessionId) {
   const stateFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.json`);
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
+  // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
+  const runnerFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.runner.json`);
+  let runner = {};
+  try { runner = JSON.parse(readFileSync(runnerFile, 'utf8')); rmSync(runnerFile); } catch { /* not noted */ }
   writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
-    ...(args.includes('--fork') ? { fork: true } : {}) }));
+    ...('agent_id' in runner ? { agent_id: runner.agent_id } : {}) })); // null: the main session
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
   process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
 }

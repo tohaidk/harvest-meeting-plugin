@@ -37,8 +37,8 @@ that only runs the meeting, while you stay free for the owner and for the work t
   this session closes: keep it open. It is read-only by its brief, not by a lock. Never start another `claude` process.
 - **No fork** (no such agent type, forks turned off, or another host such as Codex): if the host has a native background
   subagent that can run a shell for the whole call, be woken by the events and exchange messages with you, start one
-  with the same prompt, plus at most 300 words on who the owner is, the open tasks and the decisions so far. Otherwise
-  join in this session, with the same rules on writes and the notes file, but without `--fork`. Do that too when the
+  with the same prompt. It has none of your context, so add: read this `SKILL.md` first, and at most 300 words on who the owner is, the open tasks and the decisions so far. Otherwise
+  join in this session, with the same rules on writes and the notes file. Do that too when the
   user asks for it, or when you run one-shot (nobody stays to receive the reports).
 
 1. Every new meeting link gets a new fork: one still running from an earlier call must first send `MEETING FINAL`. Check
@@ -96,7 +96,6 @@ default is the signed-in account), `--webhook-url URL` (events for this bot only
 secret is written once to `<commands>.webhook-secret` — do not print it),
 `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
 instead of the server's `transcript.window`; slower, not needed),
-`--fork` (only a fork of your main session: it runs the call, not the main session),
 `--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 
 A realtime session stops after 8 minutes. Guest join can be refused by the host; do not retry

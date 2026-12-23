@@ -20,7 +20,7 @@ const URL_ = 'https://meet.google.com/abc-defg-hij';
 const wait = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); };
 
 // Bridge whose POST /bots hangs until release(): it is alive with its state file written.
-async function startBridge(session, ...flags) {
+async function startBridge(session) {
   let release;
   const server = createServer((req, res) => { release = () => { res.writeHead(500); res.end('{}'); }; });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -28,7 +28,7 @@ async function startBridge(session, ...flags) {
   const commands = join(dir, 'cmd.jsonl');
   const events = join(dir, 'ev.jsonl');
   const child = spawn(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), URL_,
-    '--api', `http://127.0.0.1:${server.address().port}/v1`, '--output', events, '--commands', commands, ...flags],
+    '--api', `http://127.0.0.1:${server.address().port}/v1`, '--output', events, '--commands', commands],
   { env: { ...env, HARVEST_API_KEY: 'k', CLAUDE_CODE_SESSION_ID: session }, stdio: 'ignore' });
   const exited = new Promise((r) => child.once('exit', r));
   const state = join(bridges, `${session}.json`);
@@ -81,28 +81,71 @@ test('after compaction SessionStart gives the agent the meeting; other sources a
   assert.deepEqual([hook({ hook_event_name: 'SessionStart', session_id: 's3', source: 'compact' }).stdout], ['']); // bridge gone
 });
 
-test('a fork runs the call: the compacted main session says nothing and stays out, the fork gets the meeting', async () => {
-  const b = await startBridge('s5', '--fork');
-  const main = { session_id: 's5' };
-  const fork = { ...main, agent_id: 'a1', agent_type: 'fork' };
-  const helper = { ...main, agent_id: 'a2', agent_type: 'general-purpose' };
-  for (const agent of [main, helper]) for (const event of ['PreCompact', 'PostCompact']) hook({ ...agent, hook_event_name: event });
+const NOTE = join(scriptsDir, 'note-runner.mjs');
+const command = `cd /x && node ${join(scriptsDir, 'harvest-bridge.mjs')} ${URL_}`;
+const note = (session_id, agent, cmd = command) => spawnSync(process.execPath, [NOTE],
+  { input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id, tool_name: 'Bash', tool_input: { command: cmd }, ...agent }), env, encoding: 'utf8' });
+const compacted = (session_id, agent) => hook({ session_id, ...agent, hook_event_name: 'SessionStart', source: 'compact' }).stdout;
+
+for (const agent_type of ['fork', 'general-purpose']) {
+  test(`a ${agent_type} subagent runs the call: only that agent id speaks and gets the meeting back, with its brief`, async () => {
+    const session = `runner-${agent_type}`;
+    const runner = { agent_id: 'a1', agent_type };
+    assert.deepEqual([note(session, runner).status, note(session, { agent_id: 'a9', agent_type }, 'node other.mjs').status], [0, 0]);
+    const b = await startBridge(session);
+    assert.equal(JSON.parse(readFileSync(b.state, 'utf8')).agent_id, 'a1');
+    assert.equal(existsSync(join(bridges, `${session}.runner.json`)), false); // the note is for one bridge
+
+    // The main session, another fork and a helper say nothing in the room.
+    const others = [{}, { agent_id: 'a2', agent_type: 'fork' }, { agent_id: 'a3', agent_type: 'general-purpose' }];
+    for (const agent of others) for (const event of ['PreCompact', 'PostCompact']) hook({ session_id: session, ...agent, hook_event_name: event });
+    assert.equal(readFileSync(b.commands, 'utf8'), '');
+    assert.deepEqual(others.slice(1).map((agent) => compacted(session, agent)), ['', '']);
+
+    // Without agent_id it is the main session, or the fork if Claude Code left the id out: the text is right for both.
+    const brief = join(scriptsDir, '..', 'skills', 'harvest-meeting', 'fork-brief.md');
+    const either = compacted(session, {});
+    for (const want of [URL_, 'agent a1', 'If you are the main session: the call belongs to the fork', 'If you are that fork', brief, 'READ ONLY', b.events, b.commands]) {
+      assert.ok(either.includes(want), `missing: ${want}`);
+    }
+    assert.ok(existsSync(brief));
+
+    for (let i = 1; i <= 20; i++) appendFileSync(b.events, JSON.stringify({ event: 'transcript.final', speaker: 'Anton', text: `line ${i} `.padEnd(200, 'x') }) + '\n');
+    const fork = compacted(session, runner);
+    for (const want of ['You are the meeting fork', 'Re-read your brief now', brief, 'READ ONLY', 'Do not join again', 'line 20 x']) assert.ok(fork.includes(want), `missing: ${want}`);
+    assert.ok(fork.length < 10000, `${fork.length} characters`);
+    hook({ session_id: session, ...runner, hook_event_name: 'PreCompact' });
+    assert.ok(readFileSync(b.commands, 'utf8').includes('compressing my memory'));
+    await b.stop();
+  });
+}
+
+test("the main session runs the call: a helper subagent's compaction is not the meeting's", async () => {
+  note('s6', {});
+  const b = await startBridge('s6');
+  const helper = { agent_id: 'a2', agent_type: 'general-purpose' };
+  hook({ hook_event_name: 'PreCompact', session_id: 's6', ...helper });
   assert.equal(readFileSync(b.commands, 'utf8'), '');
-  const compacted = (agent) => hook({ ...agent, hook_event_name: 'SessionStart', source: 'compact' }).stdout;
-  const told = compacted(main);
-  assert.ok(told.includes(URL_) && told.includes('The call belongs to the fork') && !told.includes('tail -n 0'), told);
-  assert.equal(compacted(helper), '');
-  assert.ok(compacted(fork).includes('Do not join again'));
-  hook({ ...fork, hook_event_name: 'PreCompact' });
-  assert.ok(readFileSync(b.commands, 'utf8').includes('compressing my memory'));
+  assert.equal(compacted('s6', helper), '');
+  assert.ok(!compacted('s6', {}).includes('You are the meeting fork'));
   await b.stop();
 });
 
-test("without a fork, a helper subagent's compaction is not the meeting's", async () => {
-  const b = await startBridge('s6');
-  hook({ hook_event_name: 'PreCompact', session_id: 's6', agent_id: 'a2', agent_type: 'general-purpose' });
+test('nobody noted who started the bridge: a compacted subagent gets the text that fits every agent, and says nothing', async () => {
+  const b = await startBridge('s7');
+  const text = compacted('s7', { agent_id: 'a1', agent_type: 'fork' });
+  assert.ok(text.includes('If you are that fork') && text.includes('If you are another subagent'), text);
+  assert.ok(compacted('s7', {}).includes('If you handed this call to a meeting fork'));
+  hook({ session_id: 's7', agent_id: 'a1', agent_type: 'fork', hook_event_name: 'PreCompact' });
   assert.equal(readFileSync(b.commands, 'utf8'), '');
   await b.stop();
+});
+
+test('note-runner ignores junk and never blocks', () => {
+  const junk = spawnSync(process.execPath, [NOTE], { input: 'not json', env, encoding: 'utf8' });
+  assert.deepEqual([junk.status, junk.stdout], [0, '']);
+  assert.equal(note('../evil', {}).status, 0);
+  assert.equal(existsSync(join(home, '.harvest', 'evil.runner.json')), false);
 });
 
 test('after compaction the text stays under 10,000 characters: the oldest transcript lines go first', async () => {
