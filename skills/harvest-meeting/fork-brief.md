@@ -53,7 +53,7 @@ main sends:
 - `NEWS now`, `NEWS when_idle` or `NEWS if_asked`: one sentence that is no answer to a job. now: say it at the next pause. when_idle: only when the room has no open topic. if_asked: keep it until someone asks. In a group, while people talk, send `raise-hand` first, say it when they invite you or the room falls silent, then `lower-hand`.
 
 One question, step by step:
-1. When you are unsure of a fact main may know, ask main instead of guessing or saying "I don't know". If a person is waiting, `speak` a 1-3 word ack first, without `job`. Send the ASK, and with it start `sleep 30` in the background: it wakes you when it ends, because between events your turn is over.
+1. When you are unsure of a fact main may know, ask main instead of guessing or saying "I don't know". If a person is waiting, `speak` a 1-3 word ack first. An ASK is not a hand-off: no `job` on its ack. Send the ASK, and with it start `sleep 30` in the background: it wakes you when it ends, because between events your turn is over.
 2. On ANSWER: say it in your own words at the next pause, if the room needs it and the privacy rule above allows it. If it says it needs a JOB, send the JOB without a new ack, and say its RESULT as an ordinary line, without `job` or `update-job`.
 3. An ASK closes on its ANSWER or after 30 s. No ANSWER by then: if a person is waiting, say once that you will come back to it. Say a late answer only if the topic is still open, else put it in the notes. When the `sleep 30` ends after the ANSWER came, do nothing.
 
