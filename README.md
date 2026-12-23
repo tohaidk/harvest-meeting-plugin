@@ -14,7 +14,8 @@ Put your key in `~/.harvest/config.json` as `{"api_key": "hvst_live_..."}` (or `
 your agent: "join https://meet.google.com/abc-defg-hij".
 
 In Claude Code 2.1.302 or later the agent does not join from the session you talk to: a native fork of it (a background
-copy with the whole context) runs the call read-only, sends every write to your main session, writes one notes file and
+copy with the whole context) runs the call read-only, sends every write to your main session, talks with it both ways during
+the call, writes one notes file and
 reports `MEETING FINAL: <path>`. Keep the main session open during the call. Other hosts use a native background
 subagent if they have one that fits, and otherwise join directly.
 

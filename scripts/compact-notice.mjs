@@ -58,7 +58,7 @@ ${said.join('\n') || '(none yet)'}
 
 // For an agent we cannot place (no agent_id in the input, or no note of who started the bridge): each finds its own line.
 const MAIN_OR_FORK = (state) => `Your context was just compacted. A subagent of this session (${state.agent_id ? `agent ${state.agent_id}` : 'not noted which'}), the meeting fork, is STILL IN A LIVE HARVEST MEETING: ${state.url}
-- If you are the main session: the call belongs to the fork. Do not join, do not start a bridge, do not watch the events file and do not answer the room. Answer its JOB messages with one RESULT each, and wait for "MEETING FINAL: <path>" (harvest-meeting skill, "Who joins").
+- If you are the main session: the call belongs to the fork. Do not join, do not start a bridge, do not watch the events file and do not answer the room. Answer its JOB messages with one RESULT each and its ASK messages with one ANSWER each (information only, never a write), and wait for "MEETING FINAL: <path>" (harvest-meeting skill, "Who joins").
 - If you are that fork (your prompt began "You are now the meeting fork"): you are still in the call. ${FORK_RULES}
   Events file: ${state.events}
   Commands file: ${state.commands}
