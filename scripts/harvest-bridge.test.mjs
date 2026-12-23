@@ -229,6 +229,7 @@ test('speak: a part that never answers is given up (speak_timeout) and the rest 
     appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: LONG }) + '\n' + JSON.stringify({ type: 'interrupt' }) + '\n');
     await wait(() => b.events().filter((e) => e.event === 'speak.dropped').length >= 2);
     assert.equal(b.events().filter((e) => e.event === 'speak.dropped')[1].reason, 'interrupt');
+    await wait(() => wire.length >= 2); // the drop is logged before the gateway reads the frame
     assert.equal(wire.length, 2);
   } finally {
     b.child.kill(); g.server.close();
@@ -456,6 +457,11 @@ test('user.message: a final whose own window was lost goes out with the next win
     final(3); window(3);
     await wait(() => said().length === 2);
     assert.deepEqual(said(), ['line 1. line 2.', 'line 3.']);
+    // A rescued line is not said again when its window does come.
+    final(5); window(4); window(5);
+    final(6); window(6);
+    await wait(() => said().some((t) => t.includes('line 6.')));
+    assert.equal(said().filter((t) => t.includes('line 5.')).length, 1);
   } finally { b.child.kill(); g.server.close(); }
 });
 

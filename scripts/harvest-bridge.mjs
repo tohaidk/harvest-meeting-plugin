@@ -356,7 +356,9 @@ const onMessage = (m) => {
     turnWaitMs = WINDOW_LOST_MS;
     const lines = data.lines || [];
     const inWindow = new Set(lines.map((l) => l.seq));
-    pending = [...pending.filter((p) => p.seq !== undefined && !inWindow.has(p.seq)), ...lines.filter((l) => !saidByFallback.delete(l.seq))];
+    const rescued = pending.filter((p) => p.seq !== undefined && !inWindow.has(p.seq));
+    pending = [...rescued, ...lines.filter((l) => !saidByFallback.delete(l.seq))];
+    for (const p of rescued) saidByFallback.add(p.seq);
     flushUserMessage();
   }
   if (type === 'meeting.participant_joined' && !data.is_self) {
