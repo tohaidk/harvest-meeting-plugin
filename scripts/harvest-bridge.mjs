@@ -131,6 +131,22 @@ process.stderr.on('error', () => {});
 let botId;
 let ws;
 let ended = false;
+let watcher; // of the commands file
+/**
+ * Ends the process when its last connection is closed. process.exit() while a request or the WebSocket still closes
+ * can crash Node on Windows (a libuv assertion), with a wrong exit code. The main flow throws STOP after it: a
+ * top-level await left open would make the exit code 13.
+ */
+const EXIT_MAX_MS = 2000;
+const STOP = new Error('stopped');
+function quit(code) {
+  process.exitCode = code;
+  process.on('uncaughtException', () => {});
+  try { ws?.close(); } catch { /* closed */ }
+  watcher?.close();
+  process.stdin.destroy();
+  setTimeout(() => process.exit(code), EXIT_MAX_MS).unref();
+}
 const rest = async (method, path, body, timeoutMs) => {
   const res = await fetch(api + path, {
     method,
@@ -144,13 +160,16 @@ const rest = async (method, path, body, timeoutMs) => {
     const { required, current, update } = json.error;
     console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}`);
     emit({ event: 'client.outdated', required, current, update });
-    process.exit(3);
+    quit(3);
+    throw STOP;
   }
   return { status: res.status, json };
 };
 /** Like rest(), but a request that got no answer is status 0, not an exception. */
-const tryRest = (...request) => rest(...request).catch((error) => ({ status: 0,
-  json: { error: 'gateway_unreachable', reason: 'gateway_unreachable', detail: error.cause?.code ?? error.name } }));
+const tryRest = (...request) => rest(...request).catch((error) => {
+  if (error === STOP) throw error;
+  return { status: 0, json: { error: 'gateway_unreachable', reason: 'gateway_unreachable', detail: error.cause?.code ?? error.name } };
+});
 const isPassing = (status) => status === 0 || status === 426 || status === 429 || status >= 500;
 
 // The agent's own look and voice, the same field names as PATCH /v1/profile.
@@ -160,7 +179,8 @@ if (profileMode) {
   if (flag('name')) look.display_name = flag('name');
   const res = Object.keys(look).length ? await rest('PATCH', '/profile', look) : await rest('GET', '/profile');
   console.log(JSON.stringify(res.json));
-  process.exit(res.status >= 400 ? 1 : 0);
+  quit(res.status >= 400 ? 1 : 0);
+  throw STOP;
 }
 
 // Before the join: a path that cannot be written must not leave a bot in the meeting that nobody hears.
@@ -221,8 +241,7 @@ async function finish(reason, exitCode = 0) {
   const left = await leaveMeeting();
   if (!left) console.error(NOT_LEFT);
   emit({ event: 'call.ended', reason, ...(left ? {} : { bot_left: false, guidance: NOT_LEFT }) });
-  try { ws?.close(); } catch { /* closed */ }
-  setTimeout(() => process.exit(exitCode), 300);
+  quit(exitCode);
 }
 /**
  * The bridge cannot go on, the call can: the bot stays, and a new bridge on the same link takes it over. Only
@@ -233,7 +252,7 @@ function giveUp(reason) {
   ended = true;
   emit({ event: 'call.ended', reason, bot_left: false,
     guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.' });
-  setTimeout(() => process.exit(1), 300);
+  quit(1);
 }
 // SIGHUP: the terminal closed. SIGBREAK: Ctrl-Break on Windows.
 for (const [signal, reason] of [['SIGINT', 'interrupted'], ['SIGTERM', 'terminated'], ['SIGHUP', 'terminal_closed'], ['SIGBREAK', 'interrupted']]) {
@@ -241,6 +260,7 @@ for (const [signal, reason] of [['SIGINT', 'interrupted'], ['SIGTERM', 'terminat
 }
 // A bug here ends the bridge, not the call.
 const crashed = (error) => {
+  if (error === STOP) return;
   console.error(`harvest-bridge failed: ${String(error?.stack ?? error).replaceAll(key, '***')}`);
   if (botId) giveUp('bridge_error');
   else void finish('bridge_error', 1);
@@ -280,13 +300,15 @@ creating = rest('POST', '/bots', body);
 const created = await creating;
 if (created.status >= 400 || created.json.status === 'failed' || created.json.status === 'rejected') {
   emit({ event: 'call.error', http: created.status, ...created.json });
-  process.exit(1);
+  quit(1);
+  throw STOP;
 }
 // already_exists: our bot is in this meeting already, without a bridge; take it over.
 botId = created.json.bot_id ?? (created.json.status === 'already_exists' ? created.json.session?.session_id : undefined);
 if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
   emit({ event: 'call.error', reason: 'invalid_bot_id' });
-  process.exit(1);
+  quit(1);
+  throw STOP;
 }
 if (created.json.webhook_secret) {
   const secretFile = `${commandsFile}.webhook-secret`;
@@ -310,8 +332,8 @@ for (let i = 0; i < 70 && !ended; i += 1) {
   if (TERMINAL.has(state)) await finish(state);
   await new Promise((r) => setTimeout(r, 3000));
 }
-// finish() exits shortly; wait for it instead of opening a stream for a bot that never joined.
-if (last !== 'active') { await finish(`join_${last || 'timeout'}`); await new Promise(() => {}); }
+// finish() ends the process; do not go on to open a stream for a bot that never joined.
+if (last !== 'active' || ended) { await finish(`join_${last || 'timeout'}`); throw STOP; }
 const webpage = flag('webpage-url');
 if (webpage) {
   const r = await rest('POST', `/sessions/${botId}/camera-page`, { url: webpage });
@@ -748,6 +770,6 @@ const pump = () => {
   offset = size;
   for (const line of buf.toString('utf8').split('\n')) send(line);
 };
-watch(commandsFile, { persistent: true }, pump);
+watcher = watch(commandsFile, { persistent: true }, pump);
 setInterval(pump, 500).unref?.();
 if (!process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', send);
