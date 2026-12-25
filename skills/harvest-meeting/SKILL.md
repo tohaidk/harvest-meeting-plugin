@@ -227,7 +227,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `command.ack` / `command.error` | outcome of your command |
 | `stream.closed` → `stream.reconnected` | the connection dropped (`code`, `reason`); the bridge reopens it itself, do not join again. Send a command refused with `stream_not_open` again afterwards |
 | `stream.gap` | the connection was away so long that the gateway no longer has `missed_lines` lines of the meeting |
-| `call.ended` with `bot_left: false` | the bridge lost Harvest for over 3 minutes and stopped; the bot is still in the meeting. Start the bridge for the same link again to take it over |
+| `call.ended` with `bot_left: false` | the bridge could not reach Harvest for 3 to 10 minutes and stopped; the bot is still in the meeting. Start the bridge for the same link again to take it over |
 | `speak.held` | a short line was not played because someone was talking; it plays once the room is quiet |
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
 | `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |

@@ -336,7 +336,8 @@ const KEEPALIVE_MS = Number(process.env.HARVEST_KEEPALIVE_MS) || 30_000;
 // No message at all this long after a keepalive, or no handshake: the connection is dead, though no close ever came
 // (Wi-Fi change, laptop sleep; the system itself notices after many minutes).
 const ANSWER_MS = Number(process.env.HARVEST_STREAM_ANSWER_MS) || 15_000;
-// A dropped stream is opened again: 1, 2, 4, 8, then every 15 s, over 3 minutes: a gateway restart or a network change.
+// A dropped stream is opened again after 1, 2, 4, 8, then 15 s each time: a gateway restart or a network change. That is
+// 3 minutes when the tries fail at once, up to 10 when each one waits for an answer first.
 // When all of them fail the bridge ends, and the bot stays for the next one.
 const RETRY_MS = Number(process.env.HARVEST_STREAM_RETRY_MS) || 1000;
 const RETRY_CAP = 15;
@@ -379,6 +380,7 @@ const onMessage = (m) => {
     return;
   }
   if (type === 'result') {
+    commandAnswered(data);
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
     emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
     if (SPEAK.has(data.command)) speakResult(data);
@@ -477,7 +479,7 @@ function openStream() {
     emit({ event: 'stream.closed', code, reason, retry_in_ms: retryInMs });
     // The window for these lines went with the stream.
     flushWithoutWindow();
-    failSpeaksInFlight();
+    failInFlight();
     if (retryInMs === undefined) giveUp('stream_closed');
     else {
       setTimeout(async () => {
@@ -523,9 +525,15 @@ const SPEAK_WATCHDOG_MS = Number(process.env.HARVEST_SPEAK_WATCHDOG_MS) || 45_00
 const HOLD_SHORT_CHARS = 80;
 const HOLD_SHORT_MS = 15_000;
 let heldShort = null;
+const unanswered = []; // the sent commands, other than speaks, awaiting their result
 function sendCmd(cmd) {
-  if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type }); return; }
+  if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type, id: cmd.id }); return; }
+  unanswered.push(cmd);
   ws.send(JSON.stringify(cmd));
+}
+function commandAnswered({ id, command }) {
+  const i = unanswered.findIndex((cmd) => (id == null ? cmd.type === command : cmd.id === id));
+  if (i >= 0) unanswered.splice(i, 1);
 }
 function speakLine(cmd) {
   heldShort = null;
@@ -543,7 +551,7 @@ function speakLine(cmd) {
   sendSpeak(parts[0]);
 }
 function sendSpeak(cmd) {
-  if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type }); dropRest(cmd, 'stream_not_open'); return; }
+  if (ws?.readyState !== 1) { emit({ event: 'command.error', reason: 'stream_not_open', command: cmd.type, id: cmd.id }); dropRest(cmd, 'stream_not_open'); return; }
   const { _g, _k, _timer, ...wire } = cmd;
   const sent = { ...cmd };
   // A part with more behind it must answer; a gateway that never does would hold the rest forever.
@@ -565,8 +573,12 @@ function dropRest(cmd, reason) {
   if (rest.length) emit({ event: 'speak.dropped', reason, text: rest.map((part) => part.text).join(' ') });
   return rest;
 }
-/** The stream dropped: the results of the speaks in flight went with it. */
-function failSpeaksInFlight() {
+/** The stream dropped: the results of the commands in flight went with it. */
+function failInFlight() {
+  for (const cmd of unanswered.splice(0)) {
+    emit({ event: 'command.error', reason: 'stream_closed', command: cmd.type, id: cmd.id,
+      guidance: 'The connection dropped before the result: this command may have worked. Check before you send it again.' });
+  }
   for (const cmd of pendingSpeaks.values()) {
     clearTimeout(cmd._timer);
     emit({ event: 'command.error', reason: 'stream_closed', command: cmd.type, id: cmd.id,

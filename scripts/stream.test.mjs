@@ -1,6 +1,7 @@
 // The stream when the network goes silent, the gateway restarts, or the session looks gone for a moment.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
 import { fakeGateway, joined, sleep, startBridge, until } from './fake-gateway.mjs';
 
 const FAST = { HARVEST_STREAM_RETRY_MS: '20' };
@@ -105,5 +106,19 @@ test('a 426 during the call does not end it', async () => {
     g.seen.drop();
     assert.ok(await until(() => b.of('stream.reconnected').length === 1));
     assert.ok(!g.seen.http.includes(LEFT));
+  });
+});
+
+test('a drop answers every command that had no result yet, once; an answered one is not reported', async () => {
+  await run({ onCommand: (cmd, send) => { if (cmd.id === 'done' || cmd.type === 'lower-hand') send({ type: 'result', id: cmd.id, command: cmd.type, status: 'ok' }); } }, async (g, b) => {
+    const lines = [{ command: 'chat', id: 'done', text: 'a' }, { command: 'chat', id: 'lost', text: 'b' }, { command: 'raise-hand' }, { command: 'lower-hand' }, { command: 'speak', id: 's', text: 'Hi.' }];
+    appendFileSync(b.cmd, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    assert.ok(await until(() => g.seen.commands.length === 5 && b.of('command.ack').length === 2));
+    g.seen.drop();
+    assert.ok(await until(() => b.of('stream.reconnected').length === 1));
+    g.seen.drop();
+    assert.ok(await until(() => b.of('stream.reconnected').length === 2));
+    assert.deepEqual(b.of('command.error').map((e) => [e.command, e.id, e.reason]),
+      [['chat', 'lost', 'stream_closed'], ['raise-hand', undefined, 'stream_closed'], ['speak', 's', 'stream_closed']]);
   });
 });
