@@ -544,7 +544,11 @@ test('stream: dropped before anyone spoke, it resumes from the start; an expired
     g.seen.drop();
     await wait(() => of('stream.reconnected').length === 2);
     assert.match(g.seen.wsUrl, /&cursor=12$/);
-    assert.deepEqual(of('stream.gap').map((e) => e.missed_lines), [12]);
+    // A gateway that restarted counts from a much higher number, so it says itself how many lines are gone.
+    g.seen.send({ status: 'cursor_expired', cursor: 31_000_050, oldest_available_cursor: 31_000_003, missed_lines: 3, type: 'session.ended', session_id: 'b1' });
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 3);
+    assert.deepEqual(of('stream.gap').map((e) => e.missed_lines), [12, 3]);
     assert.ok(!methods.includes('DELETE') && of('call.ended').length === 0 && of('session.ended').length === 0);
   } finally { b.child.kill(); g.server.close(); }
 });
