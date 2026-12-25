@@ -6,13 +6,14 @@
 // Options (AgentCall-compatible names):
 //   --name NAME               name the bot shows and says
 //   --voice VOICE             realtime only: marin | meridian | stone | gleam (otherwise use --voice-preset)
-//   --avatar A                cube | aura | ember                 (look and voice for this call; the
-//   --voice-preset V          charon | puck | kore | zephyr        allowed values: `harvest-bridge.mjs profile`)
+//   --avatar A                cube | aura | ember (look and voice are for this call; `harvest-bridge.mjs profile` lists all values)
+//   --voice-preset V          one of the 30 in GET /v1/voices
 //   --voice-speed S           slow | medium | fast
 //   --color HEX               accent colour, e.g. #ff6a1a
-//   --backdrop B              none | grid | matrix | ascii | scan | dots
+//   --backdrop B              room | none | grid | matrix | ascii | scan | dots
 //
 //   node harvest-bridge.mjs profile [--name N] [--avatar A] ...   save them for every later call (no flags: show)
+//   node harvest-bridge.mjs takeover   run by the fork that takes over a running call: note-runner.mjs notes it
 //   --voice-strategy S        direct (you speak with tts.speak/speak) | realtime (bot answers, asks you via agent.request)
 //   --context TEXT            meeting background for the bot (up to 4000 chars)
 //   --trigger-words A,B       words the bot answers to
@@ -41,10 +42,16 @@
 // prev-slide, goto-slide {slide}, video-play, video-pause, video-restart, stop-share.
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { homedir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CONFIG_FILE, readConfig } from './config-file.mjs';
+import { HAND_OVER } from './hand-over.mjs';
+import { meetingOf } from './meeting-link.mjs';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
 // arrive (live 2026-11-17 on Node 18: the caller heard nothing for two minutes).
@@ -54,11 +61,18 @@ if (typeof WebSocket !== 'function' || typeof fetch !== 'function') {
 }
 
 const args = process.argv.slice(2);
+if (args[0] === 'takeover') {
+  console.log('Go on with the events file and the commands file of the running bridge.');
+  process.exit(0);
+}
 const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
 };
-const meetingUrl = args.find((a) => /^https:\/\//.test(a));
+// The link may come after the options; the value of an option (--webpage-url https://...) is not the link.
+// --turn-window is the only option without a value.
+const optionValue = (i) => /^--/.test(args[i - 1] ?? '') && args[i - 1] !== '--turn-window';
+const meetingUrl = args.find((a, i) => /^https:\/\//.test(a) && !optionValue(i));
 const profileMode = args[0] === 'profile';
 if (!meetingUrl && !profileMode) {
   console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice-preset P] [--voice-speed S] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
@@ -93,24 +107,74 @@ const turnWindow = args.includes('--turn-window') || !args.includes('--vad-timeo
 // (longer while Meet shows an active speaker), so once this stream has sent one, wait past that cap before saying it.
 const NO_WINDOW_YET_MS = 4000;
 const WINDOW_LOST_MS = 16_000;
-const key = process.env.HARVEST_API_KEY || readKey();
-if (!key) {
-  console.error('No key. Set HARVEST_API_KEY or write {"api_key":"hvst_live_..."} to ~/.harvest/config.json');
-  process.exit(2);
-}
+const key = readKey();
 
 function readKey() {
-  try { return JSON.parse(readFileSync(join(homedir(), '.harvest', 'config.json'), 'utf8')).api_key || ''; } catch { return ''; }
+  const stop = (message) => { console.error(message); process.exit(2); };
+  let source = 'HARVEST_API_KEY';
+  let value = process.env.HARVEST_API_KEY?.trim();
+  if (!value) {
+    const { config, error } = readConfig();
+    if (error) stop(`${CONFIG_FILE} ${error}. It must hold {"api_key":"hvst_live_..."}; harvest-register.mjs writes it for you.`);
+    source = CONFIG_FILE;
+    value = typeof config.api_key === 'string' ? config.api_key.trim() : '';
+  }
+  if (!value) stop('No key. Set HARVEST_API_KEY or write {"api_key":"hvst_live_..."} to ~/.harvest/config.json');
+  // Checked before the join: the stream refuses such a key only after the bot is in the meeting.
+  if (!/^[\w.~+-]+$/.test(value)) stop(`The value in ${source} is not a Harvest key: it has quotes, spaces or other stray characters.`);
+  return value;
 }
 
+// A full disk or a file another program locks must not end the call: the lines wait and are written as soon as it works.
+const EVENTS_RETRY_MS = 500;
+let unwritten = '';
+let unwrittenTimer;
+function writeEvents() {
+  clearTimeout(unwrittenTimer);
+  unwrittenTimer = undefined;
+  try {
+    appendFileSync(eventsFile, unwritten, { mode: 0o600 });
+    unwritten = '';
+  } catch (error) {
+    if (!writeEvents.failed) console.error(`Cannot write the events file ${eventsFile} (${error.code}); trying again.`);
+    writeEvents.failed = true;
+    unwrittenTimer = setTimeout(writeEvents, EVENTS_RETRY_MS);
+  }
+}
 const emit = (event) => {
   const line = JSON.stringify({ ts: new Date().toISOString(), ...event });
-  appendFileSync(eventsFile, line + '\n', { mode: 0o600 });
+  unwritten += line + '\n';
+  writeEvents();
   process.stdout.write(line + '\n');
 };
+// Whoever read our output may be gone; the files still work.
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
 let botId;
 let ws;
 let ended = false;
+let joinUnclear = false; // a join request got no answer: there may be a bot whose id we do not know
+const MAYBE_IN = 'A join request got no clear answer, so the bot may still be in the meeting.';
+const UNCLEAR_JOIN = `${MAYBE_IN} Remove it there, or start the bridge for the same link again and send {"command":"leave"}.`;
+const UNCLEAR_REFUSED_KEY = `${MAYBE_IN} The bridge cannot take it out with a refused key: ask someone in the meeting to remove it by hand.`;
+let ownerFile; // for the leave guard: which bridge has the bot of this meeting
+let claim = {}; // what we wrote there
+let watcher; // of the commands file
+/**
+ * Ends the process when its last connection is closed. process.exit() while a request or the WebSocket still closes
+ * can crash Node on Windows (a libuv assertion), with a wrong exit code. The main flow throws STOP after it: a
+ * top-level await left open would make the exit code 13.
+ */
+const EXIT_MAX_MS = 2000;
+const STOP = new Error('stopped');
+function quit(code) {
+  process.exitCode = code;
+  process.on('uncaughtException', () => {});
+  try { ws?.close(); } catch { /* closed */ }
+  watcher?.close();
+  process.stdin.destroy();
+  setTimeout(() => process.exit(code), EXIT_MAX_MS).unref();
+}
 const rest = async (method, path, body, timeoutMs) => {
   const res = await fetch(api + path, {
     method,
@@ -122,16 +186,23 @@ const rest = async (method, path, body, timeoutMs) => {
   // Only before the join: a call that runs already is not ended over it.
   if (res.status === 426 && json.error?.code === 'client_outdated' && !botId) {
     const { required, current, update } = json.error;
-    console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}`);
-    emit({ event: 'client.outdated', required, current, update });
-    process.exit(3);
+    const guidance = joinUnclear ? `${UNCLEAR_JOIN} Update the plugin before you start it.` : undefined;
+    console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}${guidance ? `. ${guidance}` : ''}`);
+    emit({ event: 'client.outdated', required, current, update, ...(guidance ? { bot_left: false, guidance } : {}) });
+    dropClaimWithoutBot();
+    quit(3);
+    throw STOP;
   }
-  return { status: res.status, json };
+  const wait = Number(res.headers.get('retry-after') ?? json.retryAfterSeconds);
+  return { status: res.status, json, ...(Number.isFinite(wait) ? { retryAfterS: wait } : {}) };
 };
 /** Like rest(), but a request that got no answer is status 0, not an exception. */
-const tryRest = (...request) => rest(...request).catch((error) => ({ status: 0,
-  json: { error: 'gateway_unreachable', reason: 'gateway_unreachable', detail: error.cause?.code ?? error.name } }));
+const tryRest = (...request) => rest(...request).catch((error) => {
+  if (error === STOP) throw error;
+  return { status: 0, json: { error: 'gateway_unreachable', reason: 'gateway_unreachable', detail: error.cause?.code ?? error.name } };
+});
 const isPassing = (status) => status === 0 || status === 426 || status === 429 || status >= 500;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The agent's own look and voice, the same field names as PATCH /v1/profile.
 const LOOK = { avatar: 'avatar_slug', 'voice-preset': 'voice_preset', 'voice-speed': 'voice_speed', color: 'color', backdrop: 'backdrop_slug' };
@@ -140,36 +211,240 @@ if (profileMode) {
   if (flag('name')) look.display_name = flag('name');
   const res = Object.keys(look).length ? await rest('PATCH', '/profile', look) : await rest('GET', '/profile');
   console.log(JSON.stringify(res.json));
-  process.exit(res.status >= 400 ? 1 : 0);
+  quit(res.status >= 400 ? 1 : 0);
+  throw STOP;
 }
 
+// Before the join: a path that cannot be written must not leave a bot in the meeting that nobody hears.
+try {
+  for (const file of [eventsFile, commandsFile]) mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(eventsFile, '', { mode: 0o600 });
+} catch (error) {
+  console.error(`Cannot write ${error.path ?? eventsFile} (${error.code}). Give --output and --commands paths you can write.`);
+  process.exit(2);
+}
 if (!existsSync(commandsFile)) {
   writeFileSync(commandsFile, '', { mode: 0o600 });
   try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
 }
+// The commands file is read from here on, so a `leave` sent while the bot still joins works; section 4 takes over
+// (onCommand) once the stream is open. What the file holds already is from an earlier call.
+const UNFINISHED_LINE_MS = 2000;
+const NEWLINE = 0x0a;
+let onCommand = (cmd, type) => {
+  if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
+  emit({ event: 'command.error', reason: 'stream_not_open', command: type, id: cmd.id });
+};
+// A file written over (`>` for `>>`, an editor, a copy) may hold lines that ran already, an old `leave` among them. They
+// do not run again, and command.error says so; a line appended later always runs.
+const REWRITE_MS = 2000;
+let bytesSeen = readFileSync(commandsFile);
+let fileStamp = '';
+let rewrittenAt = 0;
+let mayRepeat = new Map(); // just after a rewrite: the lines that ran already -> how many times
+const linesDone = countLines(bytesSeen);
+let unfinished = Buffer.alloc(0); // the last line, until its newline is written
+let unfinishedAt = 0;
+/** PowerShell 5 writes UTF-16 (`>>`) or a UTF-8 BOM. JSON in UTF-8 has no zero byte. */
+function decodeLine(bytes) {
+  const line = bytes[0] === 0 ? bytes.subarray(1) : bytes; // the second half of a UTF-16 newline
+  return line.toString(line.includes(0) ? 'utf16le' : 'utf8').replace(/^\uFEFF/, '').trim();
+}
+function countLines(bytes) {
+  const counts = new Map();
+  let rest = bytes;
+  while (rest.length) {
+    const end = rest.indexOf(NEWLINE);
+    const line = decodeLine(end < 0 ? rest : rest.subarray(0, end));
+    if (line) counts.set(line, (counts.get(line) ?? 0) + 1);
+    rest = end < 0 ? rest.subarray(rest.length) : rest.subarray(end + 1);
+  }
+  return counts;
+}
+function isWholeJson(line) {
+  try { JSON.parse(line); return true; } catch { return false; }
+}
+function runLine(line) {
+  if (!line) return;
+  const refuse = (reason, guidance) => emit({ event: 'command.error', reason, line: line.slice(0, 200), guidance });
+  if (line.includes('\uFFFD')) { refuse('invalid_encoding', 'Not run: write the commands file as UTF-8, then send this command again.'); return; }
+  let cmd;
+  try { cmd = JSON.parse(line); } catch { refuse('invalid_json', 'Not run: append one whole JSON object per line, then send this command again.'); return; }
+  const type = cmd?.type || cmd?.command;
+  if (typeof type !== 'string') { refuse('invalid_command', 'Not run: a command is a JSON object with "command" (or "type").'); return; }
+  onCommand(cmd, type);
+}
+function readNewBytes() {
+  let bytes;
+  try {
+    const { mtimeMs, size, ino } = statSync(commandsFile);
+    const stamp = `${mtimeMs} ${size} ${ino}`;
+    if (stamp === fileStamp) return;
+    bytes = readFileSync(commandsFile);
+    fileStamp = stamp;
+  } catch { return; } // deleted, or locked for a moment: the next look reads it
+  const appended = bytes.length >= bytesSeen.length && bytes.subarray(0, bytesSeen.length).equals(bytesSeen);
+  if (!appended) {
+    unfinished = Buffer.alloc(0);
+    mayRepeat = new Map(linesDone);
+    rewrittenAt = Date.now();
+  }
+  const added = appended ? bytes.subarray(bytesSeen.length) : bytes;
+  bytesSeen = bytes;
+  if (!added.length) return;
+  unfinished = Buffer.concat([unfinished, added]);
+  unfinishedAt = Date.now();
+}
+let repeated = [];
+function takeLine(line) {
+  if (!line) return;
+  const times = mayRepeat.get(line) ?? 0;
+  if (times) { mayRepeat.set(line, times - 1); repeated.push(line); return; }
+  linesDone.set(line, (linesDone.get(line) ?? 0) + 1);
+  runLine(line);
+}
+function pump() {
+  if (mayRepeat.size && Date.now() - rewrittenAt > REWRITE_MS) mayRepeat = new Map();
+  readNewBytes();
+  for (let end = unfinished.indexOf(NEWLINE); end >= 0; end = unfinished.indexOf(NEWLINE)) {
+    const line = decodeLine(unfinished.subarray(0, end));
+    unfinished = unfinished.subarray(end + 1);
+    takeLine(line);
+  }
+  // No newline (yet): a whole command runs now, a piece of one waits for the rest.
+  const line = decodeLine(unfinished);
+  if (line && (isWholeJson(line) || Date.now() - unfinishedAt > UNFINISHED_LINE_MS)) { unfinished = Buffer.alloc(0); takeLine(line); }
+  if (repeated.length) {
+    emit({ event: 'command.error', reason: 'already_run', line: repeated.at(-1).slice(0, 200), lines: repeated.length,
+      guidance: 'The commands file was written over; the lines in it that ran before, or were there before this call, were not run again. To repeat a command, append it now. Always append (>>).' });
+    repeated = [];
+  }
+}
+// The interval alone is enough; the watch only makes it faster, and it fails when the file is deleted or watches run out.
+try { watcher = watch(commandsFile, { persistent: true }, pump).on('error', () => {}); } catch { /* the interval reads it */ }
+setInterval(pump, 500).unref?.();
 // Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id,
 // says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
-if (sessionId) {
+let runner = {}; // which agent of the session started this bridge
+// A gateway on this machine is a test: its bridge inherits the session id of whoever runs the suite, and that session
+// was told it is in a live meeting (3 agents on 2026-12-25).
+const isTestGateway = /^(localhost|127\.|\[::1\])/.test(new URL(api).hostname) && process.env.HARVEST_NOTE_SESSION !== 'on';
+const HEARTBEAT_MS = 30_000; // compact-notice.mjs takes a state file without a heartbeat for 2 minutes as dead
+if (sessionId && !isTestGateway) {
+  try { noteSession(); } catch { /* the home folder is read-only (a sandbox): only the compaction notice is lost */ }
+}
+function noteSession() {
   const stateFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.json`);
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
   // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
   const runnerFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.runner.json`);
-  let runner = {};
   try { runner = JSON.parse(readFileSync(runnerFile, 'utf8')); rmSync(runnerFile); } catch { /* not noted */ }
-  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
+  writeFileSync(stateFile, JSON.stringify({ session_id: sessionId, pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
     ...('agent_id' in runner ? { agent_id: runner.agent_id } : {}) })); // null: the main session
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
-  process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
+  const ours = (act) => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) act(); } catch { /* gone */ } };
+  setInterval(() => ours(() => utimesSync(stateFile, new Date(), new Date())), HEARTBEAT_MS).unref();
+  process.on('exit', () => ours(() => rmSync(stateFile)));
 }
-
-async function finish(reason) {
+const LEAVE_TRIES = 3;
+const LEAVE_TIMEOUT_MS = 60_000; // the gateway answers after the bot's last line and the recording's end
+const LEAVE_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 1000;
+const JOIN_ANSWER_WAIT_MS = 15_000;
+const NOT_LEFT = 'Harvest did not confirm the leave, so the bot may still be in the meeting. Remove it in the meeting, or start the bridge for the same link again and send {"command":"leave"}.';
+// A killed bridge cannot leave. leave-guard.mjs outlives it and does, unless a new bridge took the bot over by then.
+const GUARD_GRACE_MS = Number(process.env.HARVEST_LEAVE_GUARD_GRACE_MS) || 30_000;
+const GUARD_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 5000;
+const GUARD_CHECK_MS = 2000;
+// A bridge that gave up while the call goes on: longer, for the agent to come back, but a deaf bot does not stay for hours.
+const DEAF_GRACE_MS = Number(process.env.HARVEST_DEAF_BOT_GRACE_MS) || 10 * 60_000;
+const holdsClaim = () => { try { return JSON.parse(readFileSync(ownerFile, 'utf8')).pid === process.pid; } catch { return false; } };
+/** Before the join, so the guard of an earlier bridge for this meeting does not remove the bot while we take it over. */
+function claimMeeting() {
+  if (process.env.HARVEST_LEAVE_GUARD === 'off') return;
+  try {
+    const meeting = meetingOf(meetingUrl);
+    const id = createHash('sha256').update([key, api, meeting].join('\n')).digest('hex').slice(0, 24);
+    for (const dir of [join(homedir(), '.harvest', 'bridges'), tmpdir()]) { // the second for a read-only home folder
+      const file = join(dir, `bot-${id}.json`);
+      let before = {};
+      try { before = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none */ }
+      // The bot of the earlier bridge is ours to remove now, also when our own join fails.
+      claim = { pid: process.pid, bot_id: before.bot_id, operation_id: before.operation_id };
+      try { mkdirSync(dir, { recursive: true }); writeFileSync(file, JSON.stringify(claim), { mode: 0o600 }); ownerFile = file; break; } catch { /* next */ }
+    }
+    if (!ownerFile) return;
+    const launcher = spawn(process.execPath, [fileURLToPath(new URL('./leave-guard.mjs', import.meta.url)), 'launch'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    launcher.on('error', () => {});
+    launcher.stdin.on('error', () => {});
+    launcher.stdin.end(JSON.stringify({ api, headers: { Authorization: `Bearer ${key}`, 'X-Harvest-Client': CLIENT }, meeting,
+      owner: ownerFile, pid: process.pid, checkMs: GUARD_CHECK_MS, graceMs: GUARD_GRACE_MS, retryMs: GUARD_RETRY_MS }));
+  } catch { /* no guard: the call itself works without it */ }
+}
+function noteClaim(fields) {
+  if (!ownerFile || !holdsClaim()) return;
+  claim = { ...claim, ...fields };
+  try { writeFileSync(ownerFile, JSON.stringify(claim), { mode: 0o600 }); } catch { /* the guard goes by what it has */ }
+}
+/** Nothing is left for the guard. Only our own claim: a new bridge for this meeting may have written its own. */
+function dropClaim() {
+  if (ownerFile && holdsClaim()) rmSync(ownerFile, { force: true });
+}
+/** The join was refused: no bot of ours, unless an earlier bridge or an unanswered request left one. */
+function dropClaimWithoutBot() {
+  if (joinUnclear) noteClaim({ grace_ms: DEAF_GRACE_MS });
+  else if (!claim.bot_id) dropClaim();
+}
+let creating; // the join request while it is open: the bot it creates has to leave too
+const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
+const isRefused = ({ status, json }) => status >= 400 || NOT_CREATED.has(json.status);
+// already_exists: our bot is in this meeting already.
+const botIdOf = (json) => json.bot_id ?? (json.status === 'already_exists' ? json.session?.session_id : undefined);
+// Our bot is in this meeting already, with another context. Without one, the gateway hands it over.
+const OTHER_CONTEXT = new Set(['meeting_brief_unbound_adoption', 'meeting_brief_mismatch']);
+let contextDropped = false;
+async function requestBot(timeoutMs) {
+  const r = await tryRest('POST', '/bots', body, timeoutMs());
+  if (!OTHER_CONTEXT.has(r.json.reason) || body.context === undefined) return r;
+  joinUnclear = true; // there is a bot, whatever comes next
+  delete body.context;
+  contextDropped = true;
+  return tryRest('POST', '/bots', body, timeoutMs());
+}
+/**
+ * The gateway keeps one bot per key and meeting, so the same request again names the bot it made. A refusal does not
+ * prove that there is none.
+ */
+async function findUnclearBot() {
+  const r = await requestBot(() => JOIN_ANSWER_WAIT_MS);
+  if (!isPassing(r.status) && !isRefused(r)) botId = botIdOf(r.json);
+  if (botId) noteClaim({ bot_id: botId, operation_id: r.json.operation_id ?? r.json.session?.operation_id });
+}
+/** True when no bot of ours is left in the meeting. */
+async function leaveMeeting() {
+  if (creating && !botId) {
+    const answered = await Promise.race([creating.then(() => true, () => true), new Promise((r) => setTimeout(r, JOIN_ANSWER_WAIT_MS, false))]);
+    if (!answered) return false;
+  }
+  if (!botId && joinUnclear) await findUnclearBot();
+  if (!botId) return !joinUnclear; // unclear still: say that the bot may be there
+  for (let i = 1; i <= LEAVE_TRIES; i += 1) {
+    const { status, json } = await rest('DELETE', `/bots/${botId}`, undefined, LEAVE_TIMEOUT_MS).catch(() => ({ status: 0 }));
+    // 409 without a session: the gateway has no such call any more; with one, stopping the bot failed.
+    if (status >= 200 && status < 300 && json.status !== 'not_owned') return true;
+    if (status === 404 || (status === 409 && !json.session)) return true;
+    if (i < LEAVE_TRIES) await new Promise((r) => setTimeout(r, LEAVE_RETRY_MS * i));
+  }
+  return false;
+}
+async function finish(reason, exitCode = 0) {
   if (ended) return;
   ended = true;
-  try { if (botId) await rest('DELETE', `/bots/${botId}`); } catch { /* best effort */ }
-  emit({ event: 'call.ended', reason });
-  try { ws?.close(); } catch { /* closed */ }
-  setTimeout(() => process.exit(0), 300);
+  const left = await leaveMeeting();
+  if (!left) console.error(NOT_LEFT);
+  else dropClaim();
+  emit({ event: 'call.ended', reason, ...(left ? {} : { bot_left: false, guidance: NOT_LEFT }) });
+  quit(exitCode);
 }
 /**
  * The bridge cannot go on, the call can: the bot stays, and a new bridge on the same link takes it over. Only
@@ -178,12 +453,25 @@ async function finish(reason) {
 function giveUp(reason) {
   if (ended) return;
   ended = true;
+  noteClaim({ grace_ms: DEAF_GRACE_MS });
   emit({ event: 'call.ended', reason, bot_left: false,
-    guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.' });
-  setTimeout(() => process.exit(1), 300);
+    guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.'
+      + (ownerFile ? ` If no bridge does within about ${Math.round(DEAF_GRACE_MS / 60_000)} minutes, the bot leaves by itself.` : '') });
+  quit(1);
 }
-process.on('SIGINT', () => void finish('interrupted'));
-process.on('SIGTERM', () => void finish('terminated'));
+// SIGHUP: the terminal closed. SIGBREAK: Ctrl-Break on Windows.
+for (const [signal, reason] of [['SIGINT', 'interrupted'], ['SIGTERM', 'terminated'], ['SIGHUP', 'terminal_closed'], ['SIGBREAK', 'interrupted']]) {
+  process.on(signal, () => void finish(reason));
+}
+// A bug here ends the bridge, not the call.
+const crashed = (error) => {
+  if (error === STOP) return;
+  console.error(`harvest-bridge failed: ${String(error?.stack ?? error).replaceAll(key, '***')}`);
+  if (botId) giveUp('bridge_error');
+  else void finish('bridge_error', 1);
+};
+process.on('uncaughtException', crashed);
+process.on('unhandledRejection', crashed);
 
 // 1. Create the bot with the AgentCall-style options.
 const body = { meet_url: meetingUrl };
@@ -213,44 +501,110 @@ const timeouts = {};
 if (flag('max-duration')) timeouts.max_duration_s = Math.round(Number(flag('max-duration')) * 60);
 if (flag('alone-timeout')) timeouts.everyone_left_s = Number(flag('alone-timeout'));
 if (Object.keys(timeouts).length) body.timeouts = timeouts;
-const created = await rest('POST', '/bots', body);
-if (created.status >= 400 || created.json.status === 'failed' || created.json.status === 'rejected') {
-  emit({ event: 'call.error', http: created.status, ...created.json });
-  process.exit(1);
+const JOIN_RETRIES = 5; // 2, 4, 8, 16, 32 s: a gateway restart
+const JOIN_RETRY_MS = Number(process.env.HARVEST_JOIN_RETRY_MS) || 2000;
+const JOIN_RETRY_AFTER_MAX_S = 60;
+const JOIN_REQUEST_TIMEOUT_MS = 130_000;
+// The whole join, from the first request to `active`. The gateway ends one that takes too long: 10 min in the queue,
+// then its own join and lobby limits. This is only the limit for a gateway that never does.
+const JOIN_MAX_MS = 20 * 60_000;
+const JOIN_CREATE_MAX_MS = Number(process.env.HARVEST_JOIN_CREATE_MAX_MS) || 5 * 60_000; // of it, all join requests together
+const joinStartedAt = Date.now();
+/** Asking again is safe: the gateway keeps one bot per key and meeting. */
+async function createBot() {
+  for (let i = 0; ; i += 1) {
+    const leftMs = () => joinStartedAt + JOIN_CREATE_MAX_MS - Date.now();
+    const r = await requestBot(() => Math.max(1, Math.min(JOIN_REQUEST_TIMEOUT_MS, leftMs())));
+    if (r.status === 0 || r.status >= 500) joinUnclear = true;
+    if (!isPassing(r.status) || i >= JOIN_RETRIES || ended || r.retryAfterS > JOIN_RETRY_AFTER_MAX_S) return r;
+    const retryInMs = Math.max(JOIN_RETRY_MS * 2 ** i, (r.retryAfterS ?? 0) * 1000);
+    if (retryInMs >= leftMs()) return r;
+    emit({ event: 'call.retrying', http: r.status, reason: r.json.reason ?? r.json.error, retry_in_ms: retryInMs });
+    await sleep(retryInMs);
+    if (ended) return r;
+  }
 }
-// already_exists: our bot is in this meeting already, without a bridge; take it over.
-botId = created.json.bot_id ?? (created.json.status === 'already_exists' ? created.json.session?.session_id : undefined);
+/** An older gateway names it in `status` with HTTP 202; a newer one in `reason` with 409. */
+const isBusyElsewhere = (json) => json.status === 'busy_single_session' || json.reason === 'busy_single_session';
+function joinGuidance({ status, json, retryAfterS }) {
+  if (json.guidance) return json.guidance;
+  if (isBusyElsewhere(json)) {
+    return `This agent's bot is in another meeting (${json.session?.url ?? 'unknown link'}). Leave that one first, or join with another agent's key.`;
+  }
+  if (status === 401) {
+    return `Harvest does not accept this key (from ${process.env.HARVEST_API_KEY ? 'HARVEST_API_KEY, which wins over ~/.harvest/config.json' : '~/.harvest/config.json'}). Get a new one with harvest-register.mjs${joinUnclear ? '' : ', then join again'}. Do not retry with this key.`;
+  }
+  if (status === 429) return `Too many requests or a used-up limit. Join again ${retryAfterS ? `after ${retryAfterS} s` : 'in a few minutes'}, not in a loop.`;
+  if (isPassing(status)) return 'Harvest did not answer after several tries. Start the bridge for the same link again in a minute; if the bot did get in, that takes it over.';
+  return undefined;
+}
+claimMeeting();
+creating = createBot();
+const created = await creating;
+if (isPassing(created.status) || isRefused(created)) {
+  if (ended) throw STOP; // finish() is already on its way out
+  const guidance = [joinGuidance(created), joinUnclear ? (created.status === 401 ? UNCLEAR_REFUSED_KEY : UNCLEAR_JOIN) : ''].filter(Boolean).join(' ');
+  emit({ event: 'call.error', http: created.status, ...created.json,
+    ...(isBusyElsewhere(created.json) ? { reason: 'busy_single_session' } : {}),
+    ...(joinUnclear ? { bot_left: false } : {}), ...(guidance ? { guidance } : {}) });
+  console.error(`Could not join (HTTP ${created.status}, ${created.json.reason ?? created.json.status ?? JSON.stringify(created.json.error)}). ${guidance}`);
+  dropClaimWithoutBot();
+  quit(1);
+  throw STOP;
+}
+botId = botIdOf(created.json);
 if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
   emit({ event: 'call.error', reason: 'invalid_bot_id' });
-  process.exit(1);
+  quit(1);
+  throw STOP;
 }
+noteClaim({ bot_id: botId, operation_id: created.json.operation_id ?? created.json.session?.operation_id });
 if (created.json.webhook_secret) {
   const secretFile = `${commandsFile}.webhook-secret`;
   writeFileSync(secretFile, `${created.json.webhook_secret}\n`, { mode: 0o600 });
   try { chmodSync(secretFile, 0o600); } catch { /* Windows */ }
   emit({ event: 'webhook.ready', path: secretFile, subscription_id: created.json.webhook_subscription_id });
 }
-emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operation_id, state: created.json.state });
+emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operation_id, state: created.json.state,
+  ...(contextDropped ? { guidance: 'The bot was in this meeting already with another context. You have it now; your --context was not applied.' } : {}) });
 
 // 2. Follow the join until it is active or terminal.
 const TERMINAL = new Set(['rejected', 'bot_blocked', 'admission_timeout', 'join_failed', 'disconnected', 'cancelled', 'failed']);
+const JOIN_SILENCE_MS = Number(process.env.HARVEST_JOIN_SILENCE_MS) || 3 * 60_000;
+const JOIN_POLL_MS = Number(process.env.HARVEST_JOIN_POLL_MS) || 3000;
+const JOIN_POLL_TIMEOUT_MS = 20_000;
 let last = '';
-for (let i = 0; i < 70 && !ended; i += 1) {
-  const s = await rest('GET', `/bots/${botId}`);
+let botStatus = {};
+let answeredAt = Date.now();
+let silent = false;
+for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL_MS)) {
+  const s = await tryRest('GET', `/bots/${botId}`, undefined, JOIN_POLL_TIMEOUT_MS);
+  if (isPassing(s.status)) {
+    if (!silent) emit({ event: 'call.status_unavailable', http: s.status, reason: s.json.reason ?? s.json.error });
+    silent = true;
+    if (Date.now() - answeredAt > JOIN_SILENCE_MS) { giveUp('join_status_unavailable'); break; }
+    continue;
+  }
+  silent = false;
+  answeredAt = Date.now();
+  if (s.status === 401 || s.status === 403) await finish('unauthorized');
+  if (ended) break;
+  botStatus = s.json;
   const state = s.json.state || s.json.status || 'unknown';
+  // A queued join gets its operation id only now.
+  if (s.json.operation_id && s.json.operation_id !== claim.operation_id) noteClaim({ operation_id: s.json.operation_id });
   if (state !== last) {
     emit({ event: state === 'waiting_room' ? 'call.bot_waiting_room' : `call.${state}`, bot_id: botId, ...s.json });
     last = state;
   }
   if (state === 'active') break;
   if (TERMINAL.has(state)) await finish(state);
-  await new Promise((r) => setTimeout(r, 3000));
 }
-// finish() exits shortly; wait for it instead of opening a stream for a bot that never joined.
-if (last !== 'active') { await finish(`join_${last || 'timeout'}`); await new Promise(() => {}); }
+// finish() ends the process; do not go on to open a stream for a bot that never joined.
+if (last !== 'active' || ended) { await finish(`join_${last || 'timeout'}`); throw STOP; }
 const webpage = flag('webpage-url');
 if (webpage) {
-  const r = await rest('POST', `/sessions/${botId}/camera-page`, { url: webpage });
+  const r = await tryRest('POST', `/sessions/${botId}/camera-page`, { url: webpage });
   emit({ event: r.status === 200 && r.json.status !== 'failed' ? 'webpage.ready' : 'webpage.error', url: webpage, ...r.json });
 }
 
@@ -266,6 +620,8 @@ let turnWaitMs = turnWindow ? NO_WINDOW_YET_MS : vadTimeoutMs;
 let windowSeen = false;
 const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
+// Harvest says the intro itself unless the owner turned it off; a gateway without the field always does.
+const introduced = botStatus.introduced !== false;
 // One person = their tile id; a name only when the event has no id (two people can share a name).
 const personKey = (p) => p.participant_id || p.name;
 const joinedKeys = new Set();
@@ -275,7 +631,9 @@ const BOT_NAME = /^\s*harvest\b|\bnote[ -]?taker\b|\b(?:fathom|otter\.ai|otterpi
 const greet = (name) => {
   if (greeted || !name || BOT_NAME.test(name)) return;
   greeted = true;
-  emit({ event: 'greeting.prompt', name, hint: 'Someone joined. Greet once, briefly, if it fits.' });
+  emit({ event: 'greeting.prompt', name, introduced, hint: introduced
+    ? 'Someone joined. Harvest introduces you itself: do not greet or introduce yourself, wait until someone talks to you.'
+    : 'Someone joined. Greet once, briefly, if it fits.' });
 };
 // The body announces the people already in the call ~2 s after admission, before this stream opens
 // (it opens at 'active', ~10 s later), so those joins never reach it. The gateway sends who is there
@@ -296,8 +654,8 @@ function reportSnapshot(participants) {
   }
   for (const p of people) greet(p.name);
 }
-const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: at once, before thinking, speak a '
-  + '1-3 word acknowledgment in their language, then work. If you can answer at once, just answer.';
+const ACK_HINT = 'If this is for you: speak first, before any tool call or thinking. If you can answer at once, just answer; else a 1-3 word '
+  + 'acknowledgment in their language of what you heard or will do ("Checking the deploy."), then work. Never sleep or wait in the foreground.';
 // One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
 // SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
 // so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
@@ -374,7 +732,7 @@ const onMessage = (m) => {
   // from the oldest line it still has.
   if (type === 'session.ended' && data.status === 'cursor_expired') {
     const from = data.oldest_available_cursor ?? data.cursor;
-    emit({ event: 'stream.gap', missed_lines: from - (lastSeq ?? 0),
+    emit({ event: 'stream.gap', missed_lines: data.missed_lines ?? from - (lastSeq ?? 0),
       guidance: 'These lines of the meeting are lost. If you need them, ask the room.' });
     lastSeq = from;
     return;
@@ -458,7 +816,9 @@ function openStream() {
       emit({ event: 'stream.reconnected', bot_id: botId });
     } else {
       emit({ event: 'call.bot_ready', bot_id: botId,
-        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
+        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short. '
+          + 'Speak before any tool call. Never run sleep, a polling loop or a long command in the foreground: you hear nobody meanwhile.'
+          + (runner.agent_id ? '' : ` ${HAND_OVER}`) }); // a subagent has the call already
     }
     opened = true;
   };
@@ -538,6 +898,7 @@ function commandAnswered({ id, command }) {
 function speakLine(cmd) {
   heldShort = null;
   const texts = speakChunks(cmd.text);
+  if (!texts.length) { emit({ event: 'command.error', reason: 'empty_text', command: cmd.type, id: cmd.id }); return; }
   const g = ++speakGroups;
   let base = cmd.id ?? `speak-${++speakSeq}`;
   const uses = (usedSpeakIds.get(base) ?? 0) + 1;
@@ -661,11 +1022,7 @@ async function shareFiles(cmd, type) {
   }
 }
 
-const send = (line) => {
-  if (!line.trim()) return;
-  let cmd;
-  try { cmd = JSON.parse(line); } catch { emit({ event: 'command.error', reason: 'invalid_json' }); return; }
-  const type = cmd.type || cmd.command;
+onCommand = (cmd, type) => {
   if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
   if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
   if (SPEAK.has(type) && typeof cmd.text === 'string') { speakLine({ ...cmd, type }); return; }
@@ -673,17 +1030,4 @@ const send = (line) => {
   if (type === 'interrupt' || type === 'audio.clear' || type === 'audio-clear') dropAllUnsent('interrupt');
   sendCmd({ ...cmd, type });
 };
-let offset = statSync(commandsFile).size;
-const pump = () => {
-  const size = statSync(commandsFile).size;
-  if (size <= offset) { offset = Math.min(offset, size); return; }
-  const fd = openSync(commandsFile, 'r');
-  const buf = Buffer.alloc(size - offset);
-  readSync(fd, buf, 0, buf.length, offset);
-  closeSync(fd);
-  offset = size;
-  for (const line of buf.toString('utf8').split('\n')) send(line);
-};
-watch(commandsFile, { persistent: true }, pump);
-setInterval(pump, 500).unref?.();
-if (!process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', send);
+if (!process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', (line) => runLine(line.trim()));

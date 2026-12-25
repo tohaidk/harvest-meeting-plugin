@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.env.HARVEST_LEAVE_GUARD = 'off'; // leave-guard.test.mjs covers it
 const scriptsDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const CLIENT = `harvest-meeting/${JSON.parse(readFileSync(join(scriptsDir, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version}`;
 const wait = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); };
@@ -369,8 +370,11 @@ test('fork: the skill and the brief share one message contract and start no seco
     assert.ok(skill.includes(text), `SKILL.md lacks ${text}`);
     assert.ok(brief.includes(text), `fork-brief.md lacks ${text}`);
   }
-  for (const text of ['subagent_type: "fork"', 'skills/harvest-meeting/fork-brief.md', '2.1.302', 'TaskStop', 'join in this session']) assert.ok(skill.includes(text), text);
-  for (const text of ['READ ONLY', 'to: "main"', 'verbatim', 'filler lines can echo back', 'is NOT a yes']) assert.ok(brief.includes(text), text);
+  for (const text of ['subagent_type: "fork"', 'skills/harvest-meeting/fork-brief.md', '2.1.302', 'TaskStop', 'join in this session', '### Hand over a running call']) assert.ok(skill.includes(text), text);
+  // Said where an agent looks: before the join command and in the rules, with the line for hosts without forks.
+  for (const part of ['## Join', '## Behaviour']) assert.match(skill.replace(/\r\n/g, '\n').split(`\n${part}`)[1].slice(0, 900).replace(/\s+/g, ' '), /call agent.*low.*sub-agent\/background worker if your host has one/i, part);
+  assert.match(skill, /`effort: "low"`/);
+  for (const text of ['Take over a running call', 'harvest-bridge.mjs takeover', 'READ ONLY', 'to: "main"', 'verbatim', 'filler lines can echo back', 'is NOT a yes']) assert.ok(brief.includes(text), text);
   // The rules behind the ASK, UPDATE and CONTEXT messages, on the side that must keep them.
   const flat = (text) => text.replace(/\s+/g, ' ');
   for (const rule of [/Every `ASK` gets exactly one `ANSWER` with the same id/, /anything of yours over 30 s in the background/,
@@ -540,7 +544,11 @@ test('stream: dropped before anyone spoke, it resumes from the start; an expired
     g.seen.drop();
     await wait(() => of('stream.reconnected').length === 2);
     assert.match(g.seen.wsUrl, /&cursor=12$/);
-    assert.deepEqual(of('stream.gap').map((e) => e.missed_lines), [12]);
+    // A gateway that restarted counts from a much higher number, so it says itself how many lines are gone.
+    g.seen.send({ status: 'cursor_expired', cursor: 31_000_050, oldest_available_cursor: 31_000_003, missed_lines: 3, type: 'session.ended', session_id: 'b1' });
+    g.seen.drop();
+    await wait(() => of('stream.reconnected').length === 3);
+    assert.deepEqual(of('stream.gap').map((e) => e.missed_lines), [12, 3]);
     assert.ok(!methods.includes('DELETE') && of('call.ended').length === 0 && of('session.ended').length === 0);
   } finally { b.child.kill(); g.server.close(); }
 });
@@ -650,6 +658,40 @@ test('snapshot: greets the first person, not a notetaker or a Harvest body; a li
   } finally {
     b.child.kill(); g.server.close();
   }
+});
+
+test('one greeting: the bridge says when Harvest introduces the bot itself, and asks for a greeting only when it does not', async () => {
+  for (const [status, introduced, hint] of [[{}, true, /do not greet/], [{ introduced: true }, true, /do not greet/], [{ introduced: false }, false, /Greet once/]]) {
+    const g = await gateway((req) => (req.method === 'GET' ? [200, { state: 'active', ...status }] : joined(req)));
+    const b = bridge(g.api);
+    try {
+      await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+      g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Vadym', is_self: false });
+      await wait(() => b.events().some((e) => e.event === 'greeting.prompt'));
+      const prompt = b.events().find((e) => e.event === 'greeting.prompt');
+      assert.equal(prompt.introduced, introduced);
+      assert.match(prompt.hint, hint);
+    } finally { b.child.kill(); g.server.close(); }
+  }
+});
+
+test('the skill and the fork brief say: join as the signed-in account, never as a guest', () => {
+  const read = (file) => readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', file), 'utf8');
+  for (const text of [read('SKILL.md').split(/^## Join/m)[1].split(/^## /m)[0], read('fork-brief.md')]) {
+    assert.match(text, /Join as the signed-in account; never pass `--join-as guest`\./);
+  }
+  assert.doesNotMatch(read('SKILL.md'), /guest\|account/);
+});
+
+test('ack first, never block, one greeting: the skill, the fork brief and the bridge all say it', () => {
+  const read = (file) => readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', file), 'utf8');
+  const behaviour = read('SKILL.md').split(/^## Behaviour/m)[1];
+  for (const text of [behaviour, read('fork-brief.md')]) {
+    assert.match(text, /first thing you do[^.]* is a `speak`/);
+    assert.match(text, /Never block[\s\S]*`sleep`[\s\S]*in the foreground/);
+    assert.match(text, /Harvest introduces you itself/);
+  }
+  assert.match(readFileSync(join(scriptsDir, 'harvest-bridge.mjs'), 'utf8'), /Speak before any tool call\. Never run sleep/);
 });
 
 test('people already in the call: a reopened stream brings the snapshot again; only new people are reported, still no People panel read', async () => {
