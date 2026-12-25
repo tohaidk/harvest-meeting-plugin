@@ -98,3 +98,34 @@ test('while the bot still joins: leave leaves at once, anything else is answered
     assert.ok(g.seen.http.includes('DELETE /v1/bots/b1'));
   } finally { b.child.kill(); g.close(); }
 });
+
+test('lines that ran do not run again when the file is written over: shorter, longer, the same size, or a new file', () => inCall(async ({ b, spoken }) => {
+  const lines = (...texts) => texts.map((t) => say(t) + '\n').join('');
+  const refused = () => b.of('command.error').filter((e) => e.reason === 'already_run').reduce((n, e) => n + e.lines, 0);
+  appendFileSync(b.cmd, lines('One.', 'Two.'));
+  assert.ok(await until(() => spoken().length === 2));
+  writeFileSync(b.cmd, lines('Two.')); // the oldest line cut off
+  assert.ok(await until(() => refused() === 1));
+  writeFileSync(b.cmd, lines('Six.')); // the same size
+  assert.ok(await until(() => spoken().length === 3));
+  writeFileSync(b.cmd, '{"command":"leave"}\n' + lines('One.', 'Two.', 'Six.', 'Four.')); // the old leave is back
+  assert.ok(await until(() => spoken().length === 4));
+  rmSync(b.cmd);
+  await sleep(700);
+  writeFileSync(b.cmd, lines('Four.', 'Five.'));
+  assert.ok(await until(() => spoken().length === 5));
+  assert.deepEqual(spoken(), ['One.', 'Two.', 'Six.', 'Four.', 'Five.']);
+  assert.equal(refused(), 6);
+  assert.equal(b.of('call.ended').length, 0);
+}, { stale: '{"command":"leave"}\n' }));
+
+test('a repeated command that is appended runs, also after the file was written over', () => inCall(async ({ b, spoken }) => {
+  appendFileSync(b.cmd, say('Yes.') + '\n');
+  assert.ok(await until(() => spoken().length === 1));
+  appendFileSync(b.cmd, say('Yes.') + '\n');
+  assert.ok(await until(() => spoken().length === 2));
+  writeFileSync(b.cmd, '');
+  await sleep(3000);
+  appendFileSync(b.cmd, say('Yes.') + '\n');
+  assert.ok(await until(() => spoken().length === 3));
+}));
