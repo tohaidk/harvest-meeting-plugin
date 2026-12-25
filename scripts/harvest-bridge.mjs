@@ -154,6 +154,9 @@ let botId;
 let ws;
 let ended = false;
 let joinUnclear = false; // a join request got no answer: there may be a bot whose id we do not know
+const MAYBE_IN = 'A join request got no clear answer, so the bot may still be in the meeting.';
+const UNCLEAR_JOIN = `${MAYBE_IN} Remove it there, or start the bridge for the same link again and send {"command":"leave"}.`;
+const UNCLEAR_REFUSED_KEY = `${MAYBE_IN} The bridge cannot take it out with a refused key: ask someone in the meeting to remove it by hand.`;
 let ownerFile; // for the leave guard: which bridge has the bot of this meeting
 let claim = {}; // what we wrote there
 let watcher; // of the commands file
@@ -183,8 +186,9 @@ const rest = async (method, path, body, timeoutMs) => {
   // Only before the join: a call that runs already is not ended over it.
   if (res.status === 426 && json.error?.code === 'client_outdated' && !botId) {
     const { required, current, update } = json.error;
-    console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}`);
-    emit({ event: 'client.outdated', required, current, update });
+    const guidance = joinUnclear ? `${UNCLEAR_JOIN} Update the plugin before you start it.` : undefined;
+    console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}${guidance ? `. ${guidance}` : ''}`);
+    emit({ event: 'client.outdated', required, current, update, ...(guidance ? { bot_left: false, guidance } : {}) });
     dropClaimWithoutBot();
     quit(3);
     throw STOP;
@@ -528,19 +532,18 @@ function joinGuidance({ status, json, retryAfterS }) {
     return `This agent's bot is in another meeting (${json.session?.url ?? 'unknown link'}). Leave that one first, or join with another agent's key.`;
   }
   if (status === 401) {
-    return `Harvest does not accept this key (from ${process.env.HARVEST_API_KEY ? 'HARVEST_API_KEY, which wins over ~/.harvest/config.json' : '~/.harvest/config.json'}). Get a new one with harvest-register.mjs, then join again. Do not retry with this key.`;
+    return `Harvest does not accept this key (from ${process.env.HARVEST_API_KEY ? 'HARVEST_API_KEY, which wins over ~/.harvest/config.json' : '~/.harvest/config.json'}). Get a new one with harvest-register.mjs${joinUnclear ? '' : ', then join again'}. Do not retry with this key.`;
   }
   if (status === 429) return `Too many requests or a used-up limit. Join again ${retryAfterS ? `after ${retryAfterS} s` : 'in a few minutes'}, not in a loop.`;
   if (isPassing(status)) return 'Harvest did not answer after several tries. Start the bridge for the same link again in a minute; if the bot did get in, that takes it over.';
   return undefined;
 }
-const UNCLEAR_JOIN = 'A join request got no clear answer, so the bot may still be in the meeting. Remove it there, or start the bridge for the same link again and send {"command":"leave"}.';
 claimMeeting();
 creating = createBot();
 const created = await creating;
 if (isPassing(created.status) || isRefused(created)) {
   if (ended) throw STOP; // finish() is already on its way out
-  const guidance = [joinGuidance(created), joinUnclear ? UNCLEAR_JOIN : ''].filter(Boolean).join(' ');
+  const guidance = [joinGuidance(created), joinUnclear ? (created.status === 401 ? UNCLEAR_REFUSED_KEY : UNCLEAR_JOIN) : ''].filter(Boolean).join(' ');
   emit({ event: 'call.error', http: created.status, ...created.json,
     ...(isBusyElsewhere(created.json) ? { reason: 'busy_single_session' } : {}),
     ...(joinUnclear ? { bot_left: false } : {}), ...(guidance ? { guidance } : {}) });

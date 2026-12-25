@@ -167,6 +167,21 @@ test('a refused join after a request without an answer: call.error says that the
   }
 });
 
+test('... refused as too old or for its key: the bot may be there too, and a refused key cannot take it out', async () => {
+  const outdated = [426, { error: { code: 'client_outdated', required: '9.9.9', current: '0.0.1' } }];
+  for (const [answer, name, guidance] of [[outdated, 'client.outdated', /may still be in the meeting.*start the bridge/],
+    [[401, { error: 'unauthorized' }], 'call.error', /may still be in the meeting.*remove it by hand/]]) {
+    let n = 0;
+    await run((req) => (req.method === 'POST' ? (n += 1) === 1 ? null : answer : joined(req)), async (g, b) => {
+      await b.exited;
+      const [event] = b.of(name);
+      assert.equal(event.bot_left, false);
+      assert.match(event.guidance, guidance);
+      if (name === 'call.error') assert.doesNotMatch(event.guidance, /start the bridge|join again/);
+    });
+  }
+});
+
 const otherContext = (reason) => (req, body) => (req.method === 'POST' && body.context ? [409, { status: 'failed', reason }] : joined(req));
 for (const reason of ['meeting_brief_unbound_adoption', 'meeting_brief_mismatch']) {
   test(`... ${reason}: asked again without the context, the bot is found and leaves`, () => interruptedJoin(otherContext(reason), (g, ended) => {
