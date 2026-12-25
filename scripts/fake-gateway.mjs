@@ -64,10 +64,10 @@ export async function fakeGateway({ onHttp = joined, onCommand = () => {}, onUpg
     close: () => { for (const sock of sockets) sock.destroy(); server.close(); } };
 }
 
-export function startBridge(api, { args = [], env = {}, dir = mkdtempSync(join(tmpdir(), 'harvest-reliable-')), events: ev = join(dir, 'ev.jsonl'),
+export function startBridge(api, { before = [], args = [], env = {}, dir = mkdtempSync(join(tmpdir(), 'harvest-reliable-')), events: ev = join(dir, 'ev.jsonl'),
   commands: cmd = join(dir, 'cmd.jsonl'), stale = '', nodeArgs = [] } = {}) {
   if (stale !== null) writeFileSync(cmd, stale);
-  const child = spawn(process.execPath, [...nodeArgs, bridgePath, 'https://meet.google.com/abc-defg-hij', '--api', api, '--output', ev, '--commands', cmd, ...args],
+  const child = spawn(process.execPath, [...nodeArgs, bridgePath, ...before, 'https://meet.google.com/abc-defg-hij', '--api', api, '--output', ev, '--commands', cmd, ...args],
     { env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', HOME: dir, USERPROFILE: dir, HARVEST_API_KEY: 'k', HARVEST_LEAVE_GUARD: 'off', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stdout.resume();

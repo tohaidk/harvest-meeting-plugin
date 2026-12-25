@@ -181,3 +181,14 @@ test('join requests that hang end at one limit for all of them', async () => {
     assert.ok(Date.now() - started < 15_000);
   }, { HARVEST_JOIN_CREATE_MAX_MS: '1500' });
 });
+
+test('options before the link: their URLs are not the meeting link', async () => {
+  let sent;
+  const g = await fakeGateway({ onHttp: (req, body) => { if (req.method === 'POST' && req.url === '/v1/bots') sent = body; return joined(req); } });
+  const b = startBridge(g.api, { before: ['--webpage-url', 'https://example.com/page', '--turn-window'], env: FAST });
+  try {
+    assert.ok(await until(() => sent));
+    assert.equal(sent.meet_url, 'https://meet.google.com/abc-defg-hij');
+    assert.equal(sent.webpage_url, 'https://example.com/page');
+  } finally { b.child.kill(); g.close(); }
+});
