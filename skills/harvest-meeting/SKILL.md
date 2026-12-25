@@ -29,19 +29,27 @@ URL, chat or commit. A key from the dashboard (tryharvest.ai → Developers → 
 `verify` failed with `invalid_or_expired_code`: ask the user to check the code in the newest email; if it is right, run
 `send` again. Do not guess codes: too many tries block sign-up for a while.
 
-## Who joins: a fork of your session (default)
+## Who joins: a call agent at low effort (default)
 
-Never run a call from the session the user talks to. Fork it: the fork is a background copy with your whole context
-that only runs the meeting, while you stay free for the owner and for the work the call brings.
+Never run a call from the session the user talks to. Start a call agent: it runs in the background and only runs the
+meeting, while you stay free for the owner and for the work the call brings. It must run at **low reasoning effort**, or
+people wait in silence for every answer. This file calls it "the fork", whichever of these it is:
 
-- **Claude Code**: the Agent tool with `subagent_type: "fork"`, on by default from Claude Code 2.1.302. The fork is a
-  subagent of this session, so your crons, loops, channels and inbox keep waking you, not the fork, and it ends when
-  this session closes: keep it open. It is read-only by its brief, not by a lock. Never start another `claude` process.
-- **No fork** (no such agent type, forks turned off, or another host such as Codex): if the host has a native background
-  subagent that can run a shell for the whole call, be woken by the events and exchange messages with you, start one
-  with the same prompt. It has none of your context, so add: read this `SKILL.md` first, and at most 300 words on who the owner is, the open tasks and the decisions so far. Otherwise
-  join in this session, with the same rules on writes and the notes file. Do that too when the
+- **Claude Code, this session runs above low effort (or you do not know)**: the Agent tool with
+  `subagent_type: "general-purpose"` and `effort: "low"`; this skill asks for that effort explicitly. It has none of your
+  context, so add to the prompt below: read this `SKILL.md` first, and at most 300 words on who the owner is, the open
+  tasks and the decisions so far.
+- **Claude Code, this session itself runs at low effort**: the Agent tool with `subagent_type: "fork"`, on by default from
+  Claude Code 2.1.302. It is a copy with your whole context. A fork always has the effort of its session: `effort` on the
+  Agent tool does nothing for it. Use a fork also when your Agent tool has no `effort`.
+- **Another host, such as Codex**: use a sub-agent/background worker if your host has one that can run a shell for the
+  whole call, be woken by the events and exchange messages with you. Same prompt and context, low effort if it can be set.
+- **None of these**: join in this session, with the same rules on writes and the notes file. Do that too when the
   user asks for it, or when you run one-shot (nobody stays to receive the reports).
+
+In Claude Code both are subagents of this session: your crons, loops, channels and inbox keep waking you, not the call
+agent, and it ends when this session closes: keep it open. It is read-only by its brief, not by a lock. Never start
+another `claude` process.
 
 1. Every new meeting link gets a new fork: one still running from an earlier call must first send `MEETING FINAL`. Check
    the key (above) yourself. If your session asks for permission before shell commands, tell the owner to allow the
@@ -57,6 +65,7 @@ that only runs the meeting, while you stay free for the owner and for the work t
    Meeting folder: <absolute path of a new folder, by default meetings/<date>-<time> in the working folder>
    Look, voice and language flags: <flags the user asked for, or none>
    First read <${CLAUDE_PLUGIN_ROOT}, written out>/skills/harvest-meeting/fork-brief.md and follow it. The rules that always hold:
+   - Think briefly: a fast short answer beats a perfect late one.
    - Do nothing you inherited: no loops, crons, tasks, inbox or channels. Only Harvest.
    - Read-only. Every write and every longer lookup goes to main with SendMessage.
    - Unsure of a fact main may know? Send main ASK q1 instead of guessing or saying you don't know.
@@ -120,9 +129,10 @@ You are the session the user talks to and the bridge runs here already? Hand the
 
 ## Join (event-driven, zero tokens while idle)
 
-**The fork does this section, not the session the user talks to** (see "Who joins"). In Claude Code, start it with the
-Agent tool, `subagent_type: "fork"`: it owns the bridge, the Monitor and the commands file, while the main session goes on
-with its work and gets only the messages and the report. No forks: use a sub-agent/background worker if your host has one.
+**The call agent does this section, not the session the user talks to** (see "Who joins"). In Claude Code, start it with the
+Agent tool: `subagent_type: "general-purpose"` with `effort: "low"`, or `"fork"` if this session itself runs at low effort.
+It owns the bridge, the Monitor and the commands file; the main session goes on with its work and gets only the messages
+and the report. Another host: use a sub-agent/background worker if your host has one.
 
 Needs Node 22+ (the bridge uses the global WebSocket); on older Node it exits before joining.
 
@@ -276,14 +286,14 @@ End a call only with `leave`, and wait for `call.ended`.
 
 Learned from real calls. These rules win over anything longer in this file.
 
-- **A fork talks in the call, not the session the user talks to.** You are that session and run the call? Hand it over
-  now ("Who joins"). No forks: a sub-agent/background worker if your host has one. You are the fork: go on, never fork.
+- **A call agent at low effort talks in the call, not the session the user talks to.** You are that session? Hand the
+  call over now ("Who joins"); other hosts: a sub-agent/background worker if your host has one. You are it: go on.
 - **Only a `speak` command is heard.** An answer you only write as text in your own turn reaches nobody.
 - **Speak first, think later.** The person is waiting in silence. If a `user.message` for you needs a lookup, a tool,
   or more than a few seconds, send one `speak` of 1-3 words at once ("Let me check." / «Сейчас посмотрю.»), before you
   think, plan, read a file or call a tool. Then work, then answer. If you will hand it off (over about 5 s), put `job`
-  on this ack; never send a second ack. If you can answer now, the answer is your first command, no ack. Keep thinking minimal: use low reasoning effort during the call (Claude Code: start the session at
-  low effort) and do not draft or polish a reply. No stalling fillers
+  on this ack; never send a second ack. If you can answer now, the answer is your first command, no ack. Keep thinking
+  minimal: low reasoning effort during the call, do not draft or polish a reply. No stalling fillers
   ("Hmm, let me think", «Хм, надо подумать», «Ага», "Give me a bit"), and no second "Yes?" / «Да?» after
   Harvest already said it. With `--voice-strategy realtime` the bot speaks for itself: answer `agent.request`
   with `inject.natural`, no ack.

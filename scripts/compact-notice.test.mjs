@@ -152,7 +152,7 @@ test('call.bot_ready tells the main session to hand the call to a fork; a subage
       assert.ok(await until(() => b.of('call.bot_ready').length === 1));
       const { hint } = b.of('call.bot_ready')[0];
       assert.match(hint, /low reasoning effort/);
-      assert.equal(hint.includes('subagent_type "fork"') && hint.includes('sub-agent/background worker if your host has one'), told, session);
+      assert.equal(hint.includes('effort "low"') && hint.includes('subagent_type "fork"') && hint.includes('sub-agent/background worker if your host has one'), told, session);
       b.child.kill();
       await b.exited;
     }
