@@ -561,6 +561,7 @@ const JOIN_SILENCE_MS = Number(process.env.HARVEST_JOIN_SILENCE_MS) || 3 * 60_00
 const JOIN_POLL_MS = Number(process.env.HARVEST_JOIN_POLL_MS) || 3000;
 const JOIN_POLL_TIMEOUT_MS = 20_000;
 let last = '';
+let botStatus = {};
 let answeredAt = Date.now();
 let silent = false;
 for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL_MS)) {
@@ -575,6 +576,7 @@ for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL
   answeredAt = Date.now();
   if (s.status === 401 || s.status === 403) await finish('unauthorized');
   if (ended) break;
+  botStatus = s.json;
   const state = s.json.state || s.json.status || 'unknown';
   // A queued join gets its operation id only now.
   if (s.json.operation_id && s.json.operation_id !== claim.operation_id) noteClaim({ operation_id: s.json.operation_id });
@@ -605,6 +607,8 @@ let turnWaitMs = turnWindow ? NO_WINDOW_YET_MS : vadTimeoutMs;
 let windowSeen = false;
 const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
+// Harvest says the intro itself unless the owner turned it off; a gateway without the field always does.
+const introduced = botStatus.introduced !== false;
 // One person = their tile id; a name only when the event has no id (two people can share a name).
 const personKey = (p) => p.participant_id || p.name;
 const joinedKeys = new Set();
@@ -614,7 +618,9 @@ const BOT_NAME = /^\s*harvest\b|\bnote[ -]?taker\b|\b(?:fathom|otter\.ai|otterpi
 const greet = (name) => {
   if (greeted || !name || BOT_NAME.test(name)) return;
   greeted = true;
-  emit({ event: 'greeting.prompt', name, hint: 'Someone joined. Greet once, briefly, if it fits.' });
+  emit({ event: 'greeting.prompt', name, introduced, hint: introduced
+    ? 'Someone joined. Harvest introduces you itself: do not greet or introduce yourself, wait until someone talks to you.'
+    : 'Someone joined. Greet once, briefly, if it fits.' });
 };
 // The body announces the people already in the call ~2 s after admission, before this stream opens
 // (it opens at 'active', ~10 s later), so those joins never reach it. The gateway sends who is there
@@ -635,8 +641,8 @@ function reportSnapshot(participants) {
   }
   for (const p of people) greet(p.name);
 }
-const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: at once, before thinking, speak a '
-  + '1-3 word acknowledgment in their language, then work. If you can answer at once, just answer.';
+const ACK_HINT = 'If this is for you: speak first, before any tool call or thinking. If you can answer at once, just answer; else a 1-3 word '
+  + 'acknowledgment in their language of what you heard or will do ("Checking the deploy."), then work. Never sleep or wait in the foreground.';
 // One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
 // SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
 // so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
@@ -797,7 +803,8 @@ function openStream() {
       emit({ event: 'stream.reconnected', bot_id: botId });
     } else {
       emit({ event: 'call.bot_ready', bot_id: botId,
-        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.'
+        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short. '
+          + 'Speak before any tool call. Never run sleep, a polling loop or a long command in the foreground: you hear nobody meanwhile.'
           + (runner.agent_id ? '' : ` ${HAND_OVER}`) }); // a subagent has the call already
     }
     opened = true;

@@ -248,7 +248,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `call.created` → `call.joining` → `call.bot_waiting_room` → `call.active` → `call.bot_ready` | join lifecycle |
 | `user.message` | a person finished a turn (finals merged): `text`, `speaker` — react to this |
 | `transcript.final` | each final sentence (`is_self: true` is your own voice) |
-| `greeting.prompt` | the first person joined; greet once if it fits |
+| `greeting.prompt` | the first person joined. `introduced: true`: Harvest introduces you itself, do not greet. `false`: greet once if it fits |
 | `participant.joined` / `participant.left` | who is there |
 | `chat.received` | someone wrote in chat |
 | `agent.request` | realtime: the bot needs you (`request_id`, `revision`, `handoff.task`) |
@@ -289,19 +289,19 @@ Learned from real calls. These rules win over anything longer in this file.
 - **A call agent at low effort talks in the call, not the session the user talks to.** You are that session? Hand the
   call over now ("Who joins"); other hosts: a sub-agent/background worker if your host has one. You are it: go on.
 - **Only a `speak` command is heard.** An answer you only write as text in your own turn reaches nobody.
-- **Speak first, think later.** The person is waiting in silence. If a `user.message` for you needs a lookup, a tool,
-  or more than a few seconds, send one `speak` of 1-3 words at once ("Let me check." / «Сейчас посмотрю.»), before you
-  think, plan, read a file or call a tool. Then work, then answer. If you will hand it off (over about 5 s), put `job`
-  on this ack; never send a second ack. If you can answer now, the answer is your first command, no ack. Keep thinking
-  minimal: low reasoning effort during the call, do not draft or polish a reply. No stalling fillers
-  ("Hmm, let me think", «Хм, надо подумать», «Ага», "Give me a bit"), and no second "Yes?" / «Да?» after
-  Harvest already said it. With `--voice-strategy realtime` the bot speaks for itself: answer `agent.request`
-  with `inject.natural`, no ack.
+- **Speak first, think later.** On every `user.message` for you the first thing you do is a `speak`, before you think,
+  plan or call any tool: the person is waiting in silence. If you can answer now, that is the answer. If not, a 1-3 word
+  ack of what you heard or will do ("Checking the deploy." / «Смотрю деплой.»), then work, then answer. If you will hand
+  it off, put `job` on this ack; never send a second ack. Think briefly; do not draft or polish a reply. No stalling
+  fillers ("Hmm, let me think", «Ага»), and no second "Yes?" / «Да?» after Harvest already said it. With
+  `--voice-strategy realtime` the bot speaks for itself: answer `agent.request` with `inject.natural`, no ack.
+- **Never block.** You hear nobody meanwhile. Never run `sleep`, a polling loop or anything over about 5 s in the foreground:
+  use the background (`run_in_background: true`) or the main session. Events come only from the Monitor.
 - **Short.** At most 2 short sentences (about 25 words) unless someone asks for detail. One point per reply:
   no lists, recaps or tool narration out loud.
 - **Talk like a person, not a status report.** Use contractions ("I'll", "it's"). Say only what is new. Never repeat
-  their words back. No colons or list-like phrasing. Do not announce every hand-off ("I'm passing that on"): the ack
-  is enough. Not "Status update: the report is ready", but "It's ready."
+  their words back. No colons or list-like phrasing. Do not announce hand-offs: the ack is
+  enough. Not "Status update: the report is ready", but "It's ready."
 - **Answer what is addressed to you, nothing else.** Addressed: your name, or a follow-up to what you just said,
   from anyone ("And how do you measure that?"). In a one-on-one call a question or request is for you without
   your name. Not addressed: a line addressed
@@ -324,7 +324,7 @@ Learned from real calls. These rules win over anything longer in this file.
 - **Chat only when asked**: a link, a code or a list someone requested; never post on your own.
 - **Leave only after the person finishes.** On "you can go" / «можешь выходить», wait until they stop
   talking, say a goodbye of at most 5 words, then leave.
-- **Stay responsive: hand off work over about 5 s.** The session that talks must keep listening. `speak` a 1-3 word
+- **Stay responsive: hand off work over about 5 s.** `speak` a 1-3 word
   ack with `job` `{id (new per task), state: "start", eta_s}`, hand the task to a background subagent or job (a fork
   sends it to the main session), and keep watching events. When the result arrives, `speak` it in 1-2 sentences with
   the same id and `state: "done"`, also if it failed. Harvest holds it until the room is free, so do not resend it;
@@ -338,7 +338,8 @@ Learned from real calls. These rules win over anything longer in this file.
     the context it needs, and "answer in at most 2 sentences, with the source".
   - Codex: start a native background subagent with the same brief and keep watching events. Never start another CLI
     session for it.
-- Default: active participant. Greet once when the first person joins (≤ 12 words).
+- Default: active participant. Harvest introduces you itself: do not greet, unless `greeting.prompt` has
+  `introduced: false` (then once, ≤ 12 words).
 - Share a page only when someone asks to see something, and share what they asked for. A question about
   a page you already share is not a request: answer it, and share again only if asked. Never reuse a
   share URL from an earlier call or file; a page made for an older call shows old content.

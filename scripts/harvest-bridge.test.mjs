@@ -656,6 +656,32 @@ test('snapshot: greets the first person, not a notetaker or a Harvest body; a li
   }
 });
 
+test('one greeting: the bridge says when Harvest introduces the bot itself, and asks for a greeting only when it does not', async () => {
+  for (const [status, introduced, hint] of [[{}, true, /do not greet/], [{ introduced: true }, true, /do not greet/], [{ introduced: false }, false, /Greet once/]]) {
+    const g = await gateway((req) => (req.method === 'GET' ? [200, { state: 'active', ...status }] : joined(req)));
+    const b = bridge(g.api);
+    try {
+      await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+      g.seen.send({ type: 'meeting.participant_joined', event: 'joined', name: 'Vadym', is_self: false });
+      await wait(() => b.events().some((e) => e.event === 'greeting.prompt'));
+      const prompt = b.events().find((e) => e.event === 'greeting.prompt');
+      assert.equal(prompt.introduced, introduced);
+      assert.match(prompt.hint, hint);
+    } finally { b.child.kill(); g.server.close(); }
+  }
+});
+
+test('ack first, never block, one greeting: the skill, the fork brief and the bridge all say it', () => {
+  const read = (file) => readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', file), 'utf8');
+  const behaviour = read('SKILL.md').split(/^## Behaviour/m)[1];
+  for (const text of [behaviour, read('fork-brief.md')]) {
+    assert.match(text, /first thing you do[^.]* is a `speak`/);
+    assert.match(text, /Never block[\s\S]*`sleep`[\s\S]*in the foreground/);
+    assert.match(text, /Harvest introduces you itself/);
+  }
+  assert.match(readFileSync(join(scriptsDir, 'harvest-bridge.mjs'), 'utf8'), /Speak before any tool call\. Never run sleep/);
+});
+
 test('people already in the call: a reopened stream brings the snapshot again; only new people are reported, still no People panel read', async () => {
   const posts = [];
   const g = await gateway((req) => { if (req.method === 'POST') posts.push(req.url); return joined(req); });
