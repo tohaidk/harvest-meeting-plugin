@@ -44,6 +44,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
+import { CONFIG_FILE, readConfig } from './config-file.mjs';
 import { dirname, extname, join, resolve } from 'node:path';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
@@ -93,14 +94,22 @@ const turnWindow = args.includes('--turn-window') || !args.includes('--vad-timeo
 // (longer while Meet shows an active speaker), so once this stream has sent one, wait past that cap before saying it.
 const NO_WINDOW_YET_MS = 4000;
 const WINDOW_LOST_MS = 16_000;
-const key = process.env.HARVEST_API_KEY || readKey();
-if (!key) {
-  console.error('No key. Set HARVEST_API_KEY or write {"api_key":"hvst_live_..."} to ~/.harvest/config.json');
-  process.exit(2);
-}
+const key = readKey();
 
 function readKey() {
-  try { return JSON.parse(readFileSync(join(homedir(), '.harvest', 'config.json'), 'utf8')).api_key || ''; } catch { return ''; }
+  const stop = (message) => { console.error(message); process.exit(2); };
+  let source = 'HARVEST_API_KEY';
+  let value = process.env.HARVEST_API_KEY?.trim();
+  if (!value) {
+    const { config, error } = readConfig();
+    if (error) stop(`${CONFIG_FILE} ${error}. It must hold {"api_key":"hvst_live_..."}; harvest-register.mjs writes it for you.`);
+    source = CONFIG_FILE;
+    value = typeof config.api_key === 'string' ? config.api_key.trim() : '';
+  }
+  if (!value) stop('No key. Set HARVEST_API_KEY or write {"api_key":"hvst_live_..."} to ~/.harvest/config.json');
+  // Checked before the join: the stream refuses such a key only after the bot is in the meeting.
+  if (!/^[\w.~+-]+$/.test(value)) stop(`The value in ${source} is not a Harvest key: it has quotes, spaces or other stray characters.`);
+  return value;
 }
 
 // A full disk or a file another program locks must not end the call: the lines wait and are written as soon as it works.
