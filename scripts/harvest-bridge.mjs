@@ -221,13 +221,26 @@ const LEAVE_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 1000;
 const JOIN_ANSWER_WAIT_MS = 15_000;
 const NOT_LEFT = 'Harvest did not confirm the leave, so the bot may still be in the meeting. Remove it in the meeting, or start the bridge for the same link again and send {"command":"leave"}.';
 let creating; // the join request while it is open: the bot it creates has to leave too
+let joinUnclear = false; // a join request got no answer: there may be a bot whose id we do not know
+const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
+const isRefused = ({ status, json }) => status >= 400 || NOT_CREATED.has(json.status);
+// already_exists: our bot is in this meeting already.
+const botIdOf = (json) => json.bot_id ?? (json.status === 'already_exists' ? json.session?.session_id : undefined);
+/** The gateway keeps one bot per key and meeting, so the same request again names the bot it made. */
+async function findUnclearBot() {
+  const r = await tryRest('POST', '/bots', body, JOIN_ANSWER_WAIT_MS);
+  if (isPassing(r.status)) return;
+  if (!isRefused(r)) botId = botIdOf(r.json);
+  joinUnclear = !isRefused(r) && !botId;
+}
 /** True when no bot of ours is left in the meeting. */
 async function leaveMeeting() {
   if (creating && !botId) {
     const answered = await Promise.race([creating.then(() => true, () => true), new Promise((r) => setTimeout(r, JOIN_ANSWER_WAIT_MS, false))]);
     if (!answered) return false;
   }
-  if (!botId) return true;
+  if (!botId && joinUnclear) await findUnclearBot();
+  if (!botId) return !joinUnclear;
   for (let i = 1; i <= LEAVE_TRIES; i += 1) {
     const { status, json } = await rest('DELETE', `/bots/${botId}`, undefined, LEAVE_TIMEOUT_MS).catch(() => ({ status: 0 }));
     // 409 without a session: the gateway has no such call any more; with one, stopping the bot failed.
@@ -302,12 +315,20 @@ const JOIN_RETRIES = 5; // 2, 4, 8, 16, 32 s: a gateway restart
 const JOIN_RETRY_MS = Number(process.env.HARVEST_JOIN_RETRY_MS) || 2000;
 const JOIN_RETRY_AFTER_MAX_S = 60;
 const JOIN_REQUEST_TIMEOUT_MS = 130_000;
+// The whole join, from the first request to `active`. The gateway ends one that takes too long: 10 min in the queue,
+// then its own join and lobby limits. This is only the limit for a gateway that never does.
+const JOIN_MAX_MS = 20 * 60_000;
+const JOIN_CREATE_MAX_MS = Number(process.env.HARVEST_JOIN_CREATE_MAX_MS) || 5 * 60_000; // of it, all join requests together
+const joinStartedAt = Date.now();
 /** Asking again is safe: the gateway keeps one bot per key and meeting. */
 async function createBot() {
   for (let i = 0; ; i += 1) {
-    const r = await tryRest('POST', '/bots', body, JOIN_REQUEST_TIMEOUT_MS);
+    const leftMs = () => joinStartedAt + JOIN_CREATE_MAX_MS - Date.now();
+    const r = await tryRest('POST', '/bots', body, Math.min(JOIN_REQUEST_TIMEOUT_MS, leftMs()));
+    if (r.status === 0 || r.status >= 500) joinUnclear = true;
     if (!isPassing(r.status) || i >= JOIN_RETRIES || ended || r.retryAfterS > JOIN_RETRY_AFTER_MAX_S) return r;
     const retryInMs = Math.max(JOIN_RETRY_MS * 2 ** i, (r.retryAfterS ?? 0) * 1000);
+    if (retryInMs >= leftMs()) return r;
     emit({ event: 'call.retrying', http: r.status, reason: r.json.reason ?? r.json.error, retry_in_ms: retryInMs });
     await sleep(retryInMs);
     if (ended) return r;
@@ -327,8 +348,7 @@ function joinGuidance({ status, json, retryAfterS }) {
 }
 creating = createBot();
 const created = await creating;
-const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
-if (isPassing(created.status) || created.status >= 400 || NOT_CREATED.has(created.json.status)) {
+if (isPassing(created.status) || isRefused(created)) {
   if (ended) throw STOP; // finish() is already on its way out
   const guidance = joinGuidance(created);
   emit({ event: 'call.error', http: created.status, ...created.json,
@@ -337,8 +357,7 @@ if (isPassing(created.status) || created.status >= 400 || NOT_CREATED.has(create
   quit(1);
   throw STOP;
 }
-// already_exists: our bot is in this meeting already, without a bridge; take it over.
-botId = created.json.bot_id ?? (created.json.status === 'already_exists' ? created.json.session?.session_id : undefined);
+botId = botIdOf(created.json);
 if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
   emit({ event: 'call.error', reason: 'invalid_bot_id' });
   quit(1);
@@ -354,21 +373,18 @@ emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operatio
 
 // 2. Follow the join until it is active or terminal.
 const TERMINAL = new Set(['rejected', 'bot_blocked', 'admission_timeout', 'join_failed', 'disconnected', 'cancelled', 'failed']);
-// The gateway ends a join that takes too long: 10 min in the queue, then its own join and lobby limits. This is only
-// the limit for a gateway that never does.
-const JOIN_MAX_MS = 20 * 60_000;
 const JOIN_SILENCE_MS = Number(process.env.HARVEST_JOIN_SILENCE_MS) || 3 * 60_000;
 const JOIN_POLL_MS = Number(process.env.HARVEST_JOIN_POLL_MS) || 3000;
 const JOIN_POLL_TIMEOUT_MS = 20_000;
 let last = '';
 let answeredAt = Date.now();
 let silent = false;
-for (const startedAt = Date.now(); Date.now() - startedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL_MS)) {
+for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL_MS)) {
   const s = await tryRest('GET', `/bots/${botId}`, undefined, JOIN_POLL_TIMEOUT_MS);
   if (isPassing(s.status)) {
     if (!silent) emit({ event: 'call.status_unavailable', http: s.status, reason: s.json.reason ?? s.json.error });
     silent = true;
-    if (Date.now() - answeredAt > JOIN_SILENCE_MS) giveUp('join_status_unavailable');
+    if (Date.now() - answeredAt > JOIN_SILENCE_MS) { giveUp('join_status_unavailable'); break; }
     continue;
   }
   silent = false;

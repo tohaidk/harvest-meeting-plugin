@@ -1,6 +1,10 @@
 // The join against a gateway that restarts, refuses, or already has the bot in this meeting.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fakeGateway, joined, startBridge, until } from './fake-gateway.mjs';
 
 const FAST = { HARVEST_JOIN_RETRY_MS: '20', HARVEST_JOIN_POLL_MS: '20', HARVEST_LEAVE_RETRY_MS: '20' };
@@ -116,4 +120,46 @@ test('the camera page request fails: webpage.error, the call goes on', async () 
     assert.ok(await until(() => b.of('call.bot_ready').length === 1));
     assert.equal(b.of('webpage.error').length, 1);
   } finally { b.child.kill(); g.close(); }
+});
+
+// Ctrl-C after the first join request got no answer; `late` answers the requests after it.
+async function interruptedJoin(late, check) {
+  const dir = mkdtempSync(join(tmpdir(), 'harvest-join-'));
+  const hook = join(dir, 'signal.mjs');
+  writeFileSync(hook, `import { existsSync } from 'node:fs';
+const t = setInterval(() => { if (existsSync(${JSON.stringify(join(dir, 'go'))})) { clearInterval(t); process.emit('SIGINT', 'SIGINT'); } }, 20); t.unref();`);
+  let n = 0;
+  const g = await fakeGateway({ onHttp: (req) => (req.method === 'POST' ? (n += 1) === 1 ? null : late(req) : joined(req)) });
+  const b = startBridge(g.api, { dir, env: { ...FAST, HARVEST_JOIN_RETRY_MS: '1000' }, nodeArgs: ['--import', pathToFileURL(hook).href] });
+  try {
+    assert.ok(await until(() => b.of('call.retrying').length === 1));
+    writeFileSync(join(dir, 'go'), '');
+    assert.equal(await b.exited, 0);
+    assert.equal(posts(g), 2);
+    check(g, b.of('call.ended')[0]);
+  } finally { b.child.kill(); g.close(); }
+}
+
+test('Ctrl-C after a join request without an answer: the bot it made is found and leaves', () => interruptedJoin(joined, (g, ended) => {
+  assert.ok(g.seen.http.includes(LEFT));
+  assert.equal(ended.bot_left, undefined);
+}));
+
+test('... Harvest still does not answer: bot_left is false', () => interruptedJoin(() => null, (g, ended) => {
+  assert.ok(!g.seen.http.includes(LEFT));
+  assert.equal(ended.bot_left, false);
+}));
+
+test('... Harvest refuses the join: there is no bot', () => interruptedJoin(() => [409, { status: 'failed', reason: 'no' }], (g, ended) => {
+  assert.ok(!g.seen.http.includes(LEFT));
+  assert.equal(ended.bot_left, undefined);
+}));
+
+test('join requests that hang end at one limit for all of them', async () => {
+  const started = Date.now();
+  await run((req) => (req.method === 'POST' ? new Promise(() => {}) : joined(req)), async (_g, b) => {
+    assert.equal(await b.exited, 1);
+    assert.equal(b.of('call.error')[0].reason, 'gateway_unreachable');
+    assert.ok(Date.now() - started < 15_000);
+  }, { HARVEST_JOIN_CREATE_MAX_MS: '1500' });
 });
