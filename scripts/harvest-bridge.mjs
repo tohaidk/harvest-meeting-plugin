@@ -163,7 +163,8 @@ const rest = async (method, path, body, timeoutMs) => {
     quit(3);
     throw STOP;
   }
-  return { status: res.status, json };
+  const wait = Number(res.headers.get('retry-after') ?? json.retryAfterSeconds);
+  return { status: res.status, json, ...(Number.isFinite(wait) ? { retryAfterS: wait } : {}) };
 };
 /** Like rest(), but a request that got no answer is status 0, not an exception. */
 const tryRest = (...request) => rest(...request).catch((error) => {
@@ -171,6 +172,7 @@ const tryRest = (...request) => rest(...request).catch((error) => {
   return { status: 0, json: { error: 'gateway_unreachable', reason: 'gateway_unreachable', detail: error.cause?.code ?? error.name } };
 });
 const isPassing = (status) => status === 0 || status === 426 || status === 429 || status >= 500;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The agent's own look and voice, the same field names as PATCH /v1/profile.
 const LOOK = { avatar: 'avatar_slug', 'voice-preset': 'voice_preset', 'voice-speed': 'voice_speed', color: 'color', backdrop: 'backdrop_slug' };
@@ -296,10 +298,42 @@ const timeouts = {};
 if (flag('max-duration')) timeouts.max_duration_s = Math.round(Number(flag('max-duration')) * 60);
 if (flag('alone-timeout')) timeouts.everyone_left_s = Number(flag('alone-timeout'));
 if (Object.keys(timeouts).length) body.timeouts = timeouts;
-creating = rest('POST', '/bots', body);
+const JOIN_RETRIES = 5; // 2, 4, 8, 16, 32 s: a gateway restart
+const JOIN_RETRY_MS = Number(process.env.HARVEST_JOIN_RETRY_MS) || 2000;
+const JOIN_RETRY_AFTER_MAX_S = 60;
+const JOIN_REQUEST_TIMEOUT_MS = 130_000;
+/** Asking again is safe: the gateway keeps one bot per key and meeting. */
+async function createBot() {
+  for (let i = 0; ; i += 1) {
+    const r = await tryRest('POST', '/bots', body, JOIN_REQUEST_TIMEOUT_MS);
+    if (!isPassing(r.status) || i >= JOIN_RETRIES || ended || r.retryAfterS > JOIN_RETRY_AFTER_MAX_S) return r;
+    const retryInMs = Math.max(JOIN_RETRY_MS * 2 ** i, (r.retryAfterS ?? 0) * 1000);
+    emit({ event: 'call.retrying', http: r.status, reason: r.json.reason ?? r.json.error, retry_in_ms: retryInMs });
+    await sleep(retryInMs);
+    if (ended) return r;
+  }
+}
+function joinGuidance({ status, json, retryAfterS }) {
+  if (json.guidance) return json.guidance;
+  if (json.status === 'busy_single_session') {
+    return `This key's bot is in another meeting (${json.session?.url ?? 'unknown link'}). Leave that one first, or join with another key.`;
+  }
+  if (status === 401) {
+    return `Harvest does not accept this key (from ${process.env.HARVEST_API_KEY ? 'HARVEST_API_KEY, which wins over ~/.harvest/config.json' : '~/.harvest/config.json'}). Get a new one with harvest-register.mjs, then join again. Do not retry with this key.`;
+  }
+  if (status === 429) return `Too many requests or a used-up limit. Join again ${retryAfterS ? `after ${retryAfterS} s` : 'in a few minutes'}, not in a loop.`;
+  if (isPassing(status)) return 'Harvest did not answer after several tries. Start the bridge for the same link again in a minute; if the bot did get in, that takes it over.';
+  return undefined;
+}
+creating = createBot();
 const created = await creating;
-if (created.status >= 400 || created.json.status === 'failed' || created.json.status === 'rejected') {
-  emit({ event: 'call.error', http: created.status, ...created.json });
+const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
+if (isPassing(created.status) || created.status >= 400 || NOT_CREATED.has(created.json.status)) {
+  if (ended) throw STOP; // finish() is already on its way out
+  const guidance = joinGuidance(created);
+  emit({ event: 'call.error', http: created.status, ...created.json,
+    ...(created.json.status === 'busy_single_session' ? { reason: 'busy_single_session' } : {}), ...(guidance ? { guidance } : {}) });
+  console.error(`Could not join (HTTP ${created.status}, ${created.json.reason ?? created.json.status ?? JSON.stringify(created.json.error)}). ${guidance ?? ''}`);
   quit(1);
   throw STOP;
 }
@@ -320,9 +354,27 @@ emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operatio
 
 // 2. Follow the join until it is active or terminal.
 const TERMINAL = new Set(['rejected', 'bot_blocked', 'admission_timeout', 'join_failed', 'disconnected', 'cancelled', 'failed']);
+// The gateway ends a join that takes too long: 10 min in the queue, then its own join and lobby limits. This is only
+// the limit for a gateway that never does.
+const JOIN_MAX_MS = 20 * 60_000;
+const JOIN_SILENCE_MS = Number(process.env.HARVEST_JOIN_SILENCE_MS) || 3 * 60_000;
+const JOIN_POLL_MS = Number(process.env.HARVEST_JOIN_POLL_MS) || 3000;
+const JOIN_POLL_TIMEOUT_MS = 20_000;
 let last = '';
-for (let i = 0; i < 70 && !ended; i += 1) {
-  const s = await rest('GET', `/bots/${botId}`);
+let answeredAt = Date.now();
+let silent = false;
+for (const startedAt = Date.now(); Date.now() - startedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL_MS)) {
+  const s = await tryRest('GET', `/bots/${botId}`, undefined, JOIN_POLL_TIMEOUT_MS);
+  if (isPassing(s.status)) {
+    if (!silent) emit({ event: 'call.status_unavailable', http: s.status, reason: s.json.reason ?? s.json.error });
+    silent = true;
+    if (Date.now() - answeredAt > JOIN_SILENCE_MS) giveUp('join_status_unavailable');
+    continue;
+  }
+  silent = false;
+  answeredAt = Date.now();
+  if (s.status === 401 || s.status === 403) await finish('unauthorized');
+  if (ended) break;
   const state = s.json.state || s.json.status || 'unknown';
   if (state !== last) {
     emit({ event: state === 'waiting_room' ? 'call.bot_waiting_room' : `call.${state}`, bot_id: botId, ...s.json });
@@ -330,13 +382,12 @@ for (let i = 0; i < 70 && !ended; i += 1) {
   }
   if (state === 'active') break;
   if (TERMINAL.has(state)) await finish(state);
-  await new Promise((r) => setTimeout(r, 3000));
 }
 // finish() ends the process; do not go on to open a stream for a bot that never joined.
 if (last !== 'active' || ended) { await finish(`join_${last || 'timeout'}`); throw STOP; }
 const webpage = flag('webpage-url');
 if (webpage) {
-  const r = await rest('POST', `/sessions/${botId}/camera-page`, { url: webpage });
+  const r = await tryRest('POST', `/sessions/${botId}/camera-page`, { url: webpage });
   emit({ event: r.status === 200 && r.json.status !== 'failed' ? 'webpage.ready' : 'webpage.error', url: webpage, ...r.json });
 }
 

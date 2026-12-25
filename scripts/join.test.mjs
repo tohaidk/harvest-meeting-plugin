@@ -1,0 +1,119 @@
+// The join against a gateway that restarts, refuses, or already has the bot in this meeting.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fakeGateway, joined, startBridge, until } from './fake-gateway.mjs';
+
+const FAST = { HARVEST_JOIN_RETRY_MS: '20', HARVEST_JOIN_POLL_MS: '20', HARVEST_LEAVE_RETRY_MS: '20' };
+const LEFT = 'DELETE /v1/bots/b1';
+const posts = (g) => g.seen.http.filter((r) => r === 'POST /v1/bots').length;
+async function run(onHttp, check, env = {}) {
+  const g = await fakeGateway({ onHttp });
+  const b = startBridge(g.api, { env: { ...FAST, ...env } });
+  try { await check(g, b); } finally { b.child.kill(); g.close(); }
+}
+
+test('gateway restarting, 5xx, 429: the join is tried again and works', async () => {
+  let n = 0;
+  await run((req) => {
+    if (req.method !== 'POST') return joined(req);
+    n += 1;
+    return n === 1 ? null : n === 2 ? [502, { error: 'upstream_unavailable' }] : n === 3 ? [429, { error: 'rate_limited' }, { 'retry-after': '0' }] : joined(req);
+  }, async (g, b) => {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    assert.deepEqual(b.of('call.retrying').map((e) => e.http), [0, 502, 429]);
+    assert.equal(posts(g), 4);
+  });
+});
+
+test('a gateway that stays down: bounded tries, a clear message, exit 1', () => run((req) => (req.method === 'POST' ? null : joined(req)), async (g, b) => {
+  assert.equal(await b.exited, 1);
+  assert.equal(posts(g), 6);
+  const error = b.of('call.error')[0];
+  assert.equal(error.http, 0);
+  assert.equal(error.reason, 'gateway_unreachable');
+  assert.match(error.guidance, /same link again/);
+  assert.match(b.stderr(), /Could not join/);
+  assert.ok(!/at .*harvest-bridge/.test(b.stderr()), 'no stack trace');
+}));
+
+test('refusals are final: one try, and what to do about it', async () => {
+  for (const [status, body, headers, guidance] of [
+    [401, { error: 'unauthorized' }, {}, /HARVEST_API_KEY/],
+    [403, { status: 'rejected', reason: 'live_mode_not_allowed' }, {}, undefined],
+    [402, { reason: 'trial_exhausted', message: 'Pay here', guidance: 'The server words.' }, {}, /^The server words\.$/],
+    [429, { status: 'rejected', reason: 'usage_limit_day', retryAfterSeconds: 7200 }, {}, /7200 s/],
+    [429, { error: 'rate_limited' }, { 'retry-after': '3600' }, /3600 s/],
+  ]) {
+    await run((req) => (req.method === 'POST' ? [status, body, headers] : joined(req)), async (g, b) => {
+      assert.equal(await b.exited, 1);
+      assert.equal(posts(g), 1, String(status));
+      const error = b.of('call.error')[0];
+      assert.equal(error.http, status);
+      if (guidance) assert.match(error.guidance, guidance); else assert.equal(error.guidance, undefined);
+    });
+  }
+});
+
+test('the bot is already in this meeting (the last bridge was killed): the new bridge takes it over', () => run(
+  (req) => (req.method === 'POST' ? [202, { status: 'already_exists', session: { session_id: 'b1', url: 'https://meet.google.com/abc-defg-hij' } }] : joined(req)),
+  async (_g, b) => {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    assert.equal(b.of('call.created')[0].bot_id, 'b1');
+  }));
+
+test('the bot is in another meeting: said so, and that meeting is not touched', () => run(
+  (req) => (req.method === 'POST' ? [202, { status: 'busy_single_session', session: { session_id: 'b1', url: 'https://meet.google.com/xxx-yyyy-zzz' } }] : joined(req)),
+  async (g, b) => {
+    assert.equal(await b.exited, 1);
+    assert.equal(b.of('call.error')[0].reason, 'busy_single_session');
+    assert.match(b.of('call.error')[0].guidance, /xxx-yyyy-zzz/);
+    assert.deepEqual(g.seen.http, ['POST /v1/bots']);
+  }));
+
+test('the network drops while the bot joins: the bridge keeps asking and gets in', async () => {
+  let gets = 0;
+  await run((req) => {
+    if (req.method !== 'GET') return joined(req);
+    gets += 1;
+    return gets <= 2 ? null : gets === 3 ? [502, { error: 'upstream_unavailable' }] : [200, { state: 'active' }];
+  }, async (g, b) => {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    assert.equal(b.of('call.status_unavailable').length, 1);
+    assert.equal(b.of('call.unknown').length, 0);
+    assert.ok(!g.seen.http.includes(LEFT));
+  });
+});
+
+test('no answer about the join for too long: the bridge ends, the bot stays for a new bridge', () => run(
+  (req) => (req.method === 'GET' ? [502, {}] : joined(req)),
+  async (g, b) => {
+    await b.exited;
+    assert.equal(b.of('call.ended')[0].reason, 'join_status_unavailable');
+    assert.equal(b.of('call.ended')[0].bot_left, false);
+    assert.ok(!g.seen.http.includes(LEFT));
+  }, { HARVEST_JOIN_SILENCE_MS: '200' }));
+
+test('the key stops working while the bot joins: ends at once, not after minutes', () => run(
+  (req) => (req.method === 'GET' ? [401, { error: 'unauthorized' }] : joined(req)),
+  async (g, b) => {
+    await b.exited;
+    assert.equal(b.of('call.ended')[0].reason, 'unauthorized');
+    assert.equal(g.seen.http.filter((r) => r.startsWith('GET')).length, 1);
+  }));
+
+test('a long wait in the queue or the lobby is the gateway\'s to end, not a count of 70 looks', async () => {
+  let gets = 0;
+  await run((req) => (req.method === 'GET' ? [200, { state: (gets += 1) < 90 ? 'queued' : 'active' }] : joined(req)), async (g, b) => {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    assert.ok(!g.seen.http.includes(LEFT));
+  });
+});
+
+test('the camera page request fails: webpage.error, the call goes on', async () => {
+  const g = await fakeGateway({ onHttp: (req) => (req.url.endsWith('/camera-page') ? null : joined(req)) });
+  const b = startBridge(g.api, { env: FAST, args: ['--webpage-url', 'https://example.com/'] });
+  try {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    assert.equal(b.of('webpage.error').length, 1);
+  } finally { b.child.kill(); g.close(); }
+});
