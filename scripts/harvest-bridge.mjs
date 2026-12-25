@@ -42,7 +42,7 @@
 // prev-slide, goto-slide {slide}, video-play, video-pause, video-restart, stop-share.
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -323,7 +323,11 @@ setInterval(pump, 500).unref?.();
 // says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 let runner = {}; // which agent of the session started this bridge
-if (sessionId) {
+// A gateway on this machine is a test: its bridge inherits the session id of whoever runs the suite, and that session
+// was told it is in a live meeting (3 agents on 2026-12-25).
+const isTestGateway = /^(localhost|127\.|\[::1\])/.test(new URL(api).hostname) && process.env.HARVEST_NOTE_SESSION !== 'on';
+const HEARTBEAT_MS = 30_000; // compact-notice.mjs takes a state file without a heartbeat for 2 minutes as dead
+if (sessionId && !isTestGateway) {
   try { noteSession(); } catch { /* the home folder is read-only (a sandbox): only the compaction notice is lost */ }
 }
 function noteSession() {
@@ -332,10 +336,12 @@ function noteSession() {
   // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
   const runnerFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.runner.json`);
   try { runner = JSON.parse(readFileSync(runnerFile, 'utf8')); rmSync(runnerFile); } catch { /* not noted */ }
-  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
+  writeFileSync(stateFile, JSON.stringify({ session_id: sessionId, pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
     ...('agent_id' in runner ? { agent_id: runner.agent_id } : {}) })); // null: the main session
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
-  process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
+  const ours = (act) => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) act(); } catch { /* gone */ } };
+  setInterval(() => ours(() => utimesSync(stateFile, new Date(), new Date())), HEARTBEAT_MS).unref();
+  process.on('exit', () => ours(() => rmSync(stateFile)));
 }
 const LEAVE_TRIES = 3;
 const LEAVE_TIMEOUT_MS = 60_000; // the gateway answers after the bot's last line and the recording's end

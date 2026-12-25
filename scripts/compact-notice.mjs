@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Claude Code compaction hooks. The bridge of this session writes ~/.harvest/bridges/<session_id>.json;
-// no file or a dead bridge = no meeting, nothing to do. Never blocks compaction: always exit 0.
+// no file, another session's file or a dead bridge = no meeting, nothing to do. Never blocks compaction: always exit 0.
 // - PreCompact / PostCompact: the meeting hears why the agent goes quiet, and the avatar shows it
 //   (Anton, 2026-12-08, HAR-501). No stdout here: PreCompact stdout becomes summary instructions.
 // - SessionStart "compact": stdout becomes context, so the compacted agent knows it is still in the
@@ -9,7 +9,7 @@
 //   only that agent speaks or gets the meeting back. SessionStart "compact" does fire inside a subagent (seen in Claude
 //   Code 2.1.348-2.1.356); that its input carries agent_id there is documented only in general. So an input without
 //   agent_id, during a call a subagent runs, may be either one: it stays silent in the room and gets text right for both.
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,7 @@ const NOTICE = {
 };
 const TRANSCRIPT_LINES = 20;
 const LINE_CHARS = 200;
+const HEARTBEAT_LOST_MS = 2 * 60_000; // the bridge touches its state file every 30 s
 // A compacted subagent keeps only a summary of its brief.
 const FORK_RULES = `Re-read your brief now, before anything else: ${fileURLToPath(new URL('../skills/harvest-meeting/fork-brief.md', import.meta.url))}
   READ ONLY: every write and every longer lookup is a JOB for main (SendMessage to "main"). Act on nothing you inherited from the main session.`;
@@ -68,8 +69,11 @@ const MAIN_OR_FORK = (state) => `Your context was just compacted. A subagent of 
 
 try {
   const input = JSON.parse(readFileSync(0, 'utf8'));
-  const state = JSON.parse(readFileSync(join(homedir(), '.harvest', 'bridges', `${input.session_id}.json`), 'utf8'));
+  const stateFile = join(homedir(), '.harvest', 'bridges', `${input.session_id}.json`);
+  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  if (state.session_id !== input.session_id) process.exit(0);
   process.kill(state.pid, 0); // throws when the bridge is gone
+  if (Date.now() - statSync(stateFile).mtimeMs > HEARTBEAT_LOST_MS) process.exit(0); // killed, and its pid is another process now
   const compacted = input.hook_event_name === 'SessionStart' && input.source === 'compact';
   if ((input.agent_id ?? '') !== (state.agent_id ?? '')) {
     if (compacted && (!input.agent_id || state.agent_id === undefined)) process.stdout.write(MAIN_OR_FORK(state));
