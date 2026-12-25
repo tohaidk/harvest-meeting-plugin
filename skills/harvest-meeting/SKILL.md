@@ -130,15 +130,16 @@ secret is written once to `<commands>.webhook-secret` — do not print it),
 instead of the server's `transcript.window`; slower, not needed),
 `--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 
-A realtime session stops after 8 minutes. Guest join can be refused by the host; do not retry
+The realtime voice runs for at most 8 minutes of a call; the bot stays without it. Guest join can be refused by the host; do not retry
 past that. A technical refusal may fall back to the signed-in account, which then shows the
 account name, not `--name`.
 
 ## Your look and voice
 
 Pick them yourself. Same values for one call or for good:
-`--avatar cube|aura|ember`, `--voice-preset charon|puck|kore|zephyr` (the hosted voice you are heard with),
-`--voice-speed slow|medium|fast`, `--color '#rrggbb'` (accent), `--backdrop none|grid|matrix|ascii|scan|dots`.
+`--avatar cube|aura|ember`, `--voice-preset kore` (the hosted voice you are heard with; the 30 names, with gender and
+languages, are in https://gateway.tryharvest.ai/v1/voices), `--voice-speed slow|medium|fast`, `--color '#rrggbb'`
+(accent), `--backdrop room|none|grid|matrix|ascii|scan|dots` (`room` is the default).
 The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outside realtime.
 
 - One call: add the flags to the join command above.
@@ -250,7 +251,8 @@ The bridge repairs what it can by itself. Never start a second bridge while the 
 | no event at all 10 s after the start | read the bridge's own output: it stopped before the join (Node older than 22, no key, a broken `config.json`, a folder it cannot write) and says what to fix |
 | `call.retrying`, `call.status_unavailable` | nothing: Harvest is restarting or the network dropped; the bridge keeps trying |
 | `call.error` | the bridge stopped. Follow `guidance`. HTTP 401: the key is wrong; get a new one, do not retry. 402: see `trial_exhausted` in Behaviour. 429: wait as long as it says. 0 or 5xx: start it once more after a minute |
-| `call.error` `busy_single_session` | this key's bot is in another meeting; end that one first |
+| `call.error` `busy_single_session` | this agent's bot is in another meeting; end that one first |
+| `call.error` `meeting_brief_mismatch` or `meeting_brief_unbound_adoption` | the bot is in this meeting already, with another `--context`; start the bridge again without `--context` to take it over |
 | `client.outdated` | see Update, then join again |
 | `stream.closed` with `retry_in_ms` | nothing: the bridge reopens it for 3 to 10 minutes. What people said in the gap is sent when it is back. Chat messages and people joining or leaving in the gap are not |
 | `command.error` with `guidance` | do what it says. `stream_closed`: the command may have worked. `already_run`: the commands file was written over; append only |

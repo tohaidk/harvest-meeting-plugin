@@ -7,10 +7,10 @@
 //   --name NAME               name the bot shows and says
 //   --voice VOICE             realtime only: marin | meridian | stone | gleam (otherwise use --voice-preset)
 //   --avatar A                cube | aura | ember                 (look and voice for this call; the
-//   --voice-preset V          charon | puck | kore | zephyr        allowed values: `harvest-bridge.mjs profile`)
+//   --voice-preset V          one of the 30 in GET /v1/voices      allowed values: `harvest-bridge.mjs profile`)
 //   --voice-speed S           slow | medium | fast
 //   --color HEX               accent colour, e.g. #ff6a1a
-//   --backdrop B              none | grid | matrix | ascii | scan | dots
+//   --backdrop B              room | none | grid | matrix | ascii | scan | dots
 //
 //   node harvest-bridge.mjs profile [--name N] [--avatar A] ...   save them for every later call (no flags: show)
 //   --voice-strategy S        direct (you speak with tts.speak/speak) | realtime (bot answers, asks you via agent.request)
@@ -508,10 +508,12 @@ async function createBot() {
     if (ended) return r;
   }
 }
+/** An older gateway names it in `status` with HTTP 202; a newer one in `reason` with 409. */
+const isBusyElsewhere = (json) => json.status === 'busy_single_session' || json.reason === 'busy_single_session';
 function joinGuidance({ status, json, retryAfterS }) {
   if (json.guidance) return json.guidance;
-  if (json.status === 'busy_single_session') {
-    return `This key's bot is in another meeting (${json.session?.url ?? 'unknown link'}). Leave that one first, or join with another key.`;
+  if (isBusyElsewhere(json)) {
+    return `This agent's bot is in another meeting (${json.session?.url ?? 'unknown link'}). Leave that one first, or join with another agent's key.`;
   }
   if (status === 401) {
     return `Harvest does not accept this key (from ${process.env.HARVEST_API_KEY ? 'HARVEST_API_KEY, which wins over ~/.harvest/config.json' : '~/.harvest/config.json'}). Get a new one with harvest-register.mjs, then join again. Do not retry with this key.`;
@@ -527,7 +529,7 @@ if (isPassing(created.status) || isRefused(created)) {
   if (ended) throw STOP; // finish() is already on its way out
   const guidance = joinGuidance(created);
   emit({ event: 'call.error', http: created.status, ...created.json,
-    ...(created.json.status === 'busy_single_session' ? { reason: 'busy_single_session' } : {}), ...(guidance ? { guidance } : {}) });
+    ...(isBusyElsewhere(created.json) ? { reason: 'busy_single_session' } : {}), ...(guidance ? { guidance } : {}) });
   console.error(`Could not join (HTTP ${created.status}, ${created.json.reason ?? created.json.status ?? JSON.stringify(created.json.error)}). ${guidance ?? ''}`);
   dropClaimWithoutBot();
   quit(1);

@@ -65,8 +65,8 @@ test('the bot is already in this meeting (the last bridge was killed): the new b
     assert.equal(b.of('call.created')[0].bot_id, 'b1');
   }));
 
-test('the bot is in another meeting: said so, and that meeting is not touched', () => run(
-  (req) => (req.method === 'POST' ? [202, { status: 'busy_single_session', session: { session_id: 'b1', url: 'https://meet.google.com/xxx-yyyy-zzz' } }] : joined(req)),
+for (const [gateway, http, busy] of [['older', 202, { status: 'busy_single_session' }], ['newer', 409, { status: 'failed', reason: 'busy_single_session' }]]) test(`the bot is in another meeting (${gateway} gateway): said so, and that meeting is not touched`, () => run(
+  (req) => (req.method === 'POST' ? [http, { ...busy, session: { session_id: 'b1', url: 'https://meet.google.com/xxx-yyyy-zzz' } }] : joined(req)),
   async (g, b) => {
     assert.equal(await b.exited, 1);
     assert.equal(b.of('call.error')[0].reason, 'busy_single_session');
