@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.env.HARVEST_LEAVE_GUARD = 'off'; // leave-guard.test.mjs covers it
 const scriptsDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const HOOK = join(scriptsDir, 'compact-notice.mjs');
 const home = mkdtempSync(join(tmpdir(), 'harvest-home-'));

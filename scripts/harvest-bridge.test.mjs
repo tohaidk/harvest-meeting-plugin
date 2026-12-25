@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+process.env.HARVEST_LEAVE_GUARD = 'off'; // leave-guard.test.mjs covers it
 const scriptsDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const CLIENT = `harvest-meeting/${JSON.parse(readFileSync(join(scriptsDir, '..', '.claude-plugin', 'plugin.json'), 'utf8')).version}`;
 const wait = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 100)); };

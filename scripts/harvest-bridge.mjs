@@ -42,10 +42,14 @@
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { homedir } from 'node:os';
-import { CONFIG_FILE, readConfig } from './config-file.mjs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CONFIG_FILE, readConfig } from './config-file.mjs';
+import { meetingOf } from './meeting-link.mjs';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
 // arrive (live 2026-11-17 on Node 18: the caller heard nothing for two minutes).
@@ -140,6 +144,9 @@ process.stderr.on('error', () => {});
 let botId;
 let ws;
 let ended = false;
+let joinUnclear = false; // a join request got no answer: there may be a bot whose id we do not know
+let ownerFile; // for the leave guard: which bridge has the bot of this meeting
+let claim = {}; // what we wrote there
 let watcher; // of the commands file
 /**
  * Ends the process when its last connection is closed. process.exit() while a request or the WebSocket still closes
@@ -169,6 +176,7 @@ const rest = async (method, path, body, timeoutMs) => {
     const { required, current, update } = json.error;
     console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}`);
     emit({ event: 'client.outdated', required, current, update });
+    dropClaimWithoutBot();
     quit(3);
     throw STOP;
   }
@@ -325,8 +333,50 @@ const LEAVE_TIMEOUT_MS = 60_000; // the gateway answers after the bot's last lin
 const LEAVE_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 1000;
 const JOIN_ANSWER_WAIT_MS = 15_000;
 const NOT_LEFT = 'Harvest did not confirm the leave, so the bot may still be in the meeting. Remove it in the meeting, or start the bridge for the same link again and send {"command":"leave"}.';
+// A killed bridge cannot leave. leave-guard.mjs outlives it and does, unless a new bridge took the bot over by then.
+const GUARD_GRACE_MS = Number(process.env.HARVEST_LEAVE_GUARD_GRACE_MS) || 30_000;
+const GUARD_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 5000;
+const GUARD_CHECK_MS = 2000;
+// A bridge that gave up while the call goes on: longer, for the agent to come back, but a deaf bot does not stay for hours.
+const DEAF_GRACE_MS = Number(process.env.HARVEST_DEAF_BOT_GRACE_MS) || 10 * 60_000;
+const holdsClaim = () => { try { return JSON.parse(readFileSync(ownerFile, 'utf8')).pid === process.pid; } catch { return false; } };
+/** Before the join, so the guard of an earlier bridge for this meeting does not remove the bot while we take it over. */
+function claimMeeting() {
+  if (process.env.HARVEST_LEAVE_GUARD === 'off') return;
+  try {
+    const meeting = meetingOf(meetingUrl);
+    const id = createHash('sha256').update([key, api, meeting].join('\n')).digest('hex').slice(0, 24);
+    for (const dir of [join(homedir(), '.harvest', 'bridges'), tmpdir()]) { // the second for a read-only home folder
+      const file = join(dir, `bot-${id}.json`);
+      let before = {};
+      try { before = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none */ }
+      // The bot of the earlier bridge is ours to remove now, also when our own join fails.
+      claim = { pid: process.pid, bot_id: before.bot_id, operation_id: before.operation_id };
+      try { mkdirSync(dir, { recursive: true }); writeFileSync(file, JSON.stringify(claim), { mode: 0o600 }); ownerFile = file; break; } catch { /* next */ }
+    }
+    if (!ownerFile) return;
+    const launcher = spawn(process.execPath, [fileURLToPath(new URL('./leave-guard.mjs', import.meta.url)), 'launch'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    launcher.on('error', () => {});
+    launcher.stdin.on('error', () => {});
+    launcher.stdin.end(JSON.stringify({ api, headers: { Authorization: `Bearer ${key}`, 'X-Harvest-Client': CLIENT }, meeting,
+      owner: ownerFile, pid: process.pid, checkMs: GUARD_CHECK_MS, graceMs: GUARD_GRACE_MS, retryMs: GUARD_RETRY_MS }));
+  } catch { /* no guard: the call itself works without it */ }
+}
+function noteClaim(fields) {
+  if (!ownerFile || !holdsClaim()) return;
+  claim = { ...claim, ...fields };
+  try { writeFileSync(ownerFile, JSON.stringify(claim), { mode: 0o600 }); } catch { /* the guard goes by what it has */ }
+}
+/** Nothing is left for the guard. Only our own claim: a new bridge for this meeting may have written its own. */
+function dropClaim() {
+  if (ownerFile && holdsClaim()) rmSync(ownerFile, { force: true });
+}
+/** The join was refused: no bot of ours, unless an earlier bridge or an unanswered request left one. */
+function dropClaimWithoutBot() {
+  if (joinUnclear) noteClaim({ grace_ms: DEAF_GRACE_MS });
+  else if (!claim.bot_id) dropClaim();
+}
 let creating; // the join request while it is open: the bot it creates has to leave too
-let joinUnclear = false; // a join request got no answer: there may be a bot whose id we do not know
 const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
 const isRefused = ({ status, json }) => status >= 400 || NOT_CREATED.has(json.status);
 // already_exists: our bot is in this meeting already.
@@ -349,6 +399,7 @@ async function requestBot(timeoutMs) {
 async function findUnclearBot() {
   const r = await requestBot(() => JOIN_ANSWER_WAIT_MS);
   if (!isPassing(r.status) && !isRefused(r)) botId = botIdOf(r.json);
+  if (botId) noteClaim({ bot_id: botId, operation_id: r.json.operation_id ?? r.json.session?.operation_id });
 }
 /** True when no bot of ours is left in the meeting. */
 async function leaveMeeting() {
@@ -372,6 +423,7 @@ async function finish(reason, exitCode = 0) {
   ended = true;
   const left = await leaveMeeting();
   if (!left) console.error(NOT_LEFT);
+  else dropClaim();
   emit({ event: 'call.ended', reason, ...(left ? {} : { bot_left: false, guidance: NOT_LEFT }) });
   quit(exitCode);
 }
@@ -382,8 +434,10 @@ async function finish(reason, exitCode = 0) {
 function giveUp(reason) {
   if (ended) return;
   ended = true;
+  noteClaim({ grace_ms: DEAF_GRACE_MS });
   emit({ event: 'call.ended', reason, bot_left: false,
-    guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.' });
+    guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.'
+      + (ownerFile ? ` If no bridge does within about ${Math.round(DEAF_GRACE_MS / 60_000)} minutes, the bot leaves by itself.` : '') });
   quit(1);
 }
 // SIGHUP: the terminal closed. SIGBREAK: Ctrl-Break on Windows.
@@ -463,6 +517,7 @@ function joinGuidance({ status, json, retryAfterS }) {
   if (isPassing(status)) return 'Harvest did not answer after several tries. Start the bridge for the same link again in a minute; if the bot did get in, that takes it over.';
   return undefined;
 }
+claimMeeting();
 creating = createBot();
 const created = await creating;
 if (isPassing(created.status) || isRefused(created)) {
@@ -471,6 +526,7 @@ if (isPassing(created.status) || isRefused(created)) {
   emit({ event: 'call.error', http: created.status, ...created.json,
     ...(created.json.status === 'busy_single_session' ? { reason: 'busy_single_session' } : {}), ...(guidance ? { guidance } : {}) });
   console.error(`Could not join (HTTP ${created.status}, ${created.json.reason ?? created.json.status ?? JSON.stringify(created.json.error)}). ${guidance ?? ''}`);
+  dropClaimWithoutBot();
   quit(1);
   throw STOP;
 }
@@ -480,6 +536,7 @@ if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
   quit(1);
   throw STOP;
 }
+noteClaim({ bot_id: botId, operation_id: created.json.operation_id ?? created.json.session?.operation_id });
 if (created.json.webhook_secret) {
   const secretFile = `${commandsFile}.webhook-secret`;
   writeFileSync(secretFile, `${created.json.webhook_secret}\n`, { mode: 0o600 });
@@ -510,6 +567,8 @@ for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL
   if (s.status === 401 || s.status === 403) await finish('unauthorized');
   if (ended) break;
   const state = s.json.state || s.json.status || 'unknown';
+  // A queued join gets its operation id only now.
+  if (s.json.operation_id && s.json.operation_id !== claim.operation_id) noteClaim({ operation_id: s.json.operation_id });
   if (state !== last) {
     emit({ event: state === 'waiting_room' ? 'call.bot_waiting_room' : `call.${state}`, bot_id: botId, ...s.json });
     last = state;
