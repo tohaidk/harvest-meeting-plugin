@@ -6,8 +6,8 @@
 // Options (AgentCall-compatible names):
 //   --name NAME               name the bot shows and says
 //   --voice VOICE             realtime only: marin | meridian | stone | gleam (otherwise use --voice-preset)
-//   --avatar A                cube | aura | ember                 (look and voice for this call; the
-//   --voice-preset V          one of the 30 in GET /v1/voices      allowed values: `harvest-bridge.mjs profile`)
+//   --avatar A                cube | aura | ember (look and voice are for this call; `harvest-bridge.mjs profile` lists all values)
+//   --voice-preset V          one of the 30 in GET /v1/voices
 //   --voice-speed S           slow | medium | fast
 //   --color HEX               accent colour, e.g. #ff6a1a
 //   --backdrop B              room | none | grid | matrix | ascii | scan | dots

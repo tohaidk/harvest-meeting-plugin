@@ -252,7 +252,7 @@ The bridge repairs what it can by itself. Never start a second bridge while the 
 | `call.retrying`, `call.status_unavailable` | nothing: Harvest is restarting or the network dropped; the bridge keeps trying |
 | `call.error` | the bridge stopped. Follow `guidance`. HTTP 401: the key is wrong; get a new one, do not retry. 402: see `trial_exhausted` in Behaviour. 429: wait as long as it says. 0 or 5xx: start it once more after a minute |
 | `call.error` `busy_single_session` | this agent's bot is in another meeting; end that one first |
-| `call.error` `meeting_brief_mismatch` or `meeting_brief_unbound_adoption` | the bot is in this meeting already, with another `--context`; start the bridge again without `--context` to take it over |
+| `call.created` with `guidance` | the bot was in this meeting already, with another `--context`; the bridge took it over and yours was not applied |
 | `client.outdated` | see Update, then join again |
 | `stream.closed` with `retry_in_ms` | nothing: the bridge reopens it for 3 to 10 minutes. What people said in the gap is sent when it is back. Chat messages and people joining or leaving in the gap are not |
 | `command.error` with `guidance` | do what it says. `stream_closed`: the command may have worked. `already_run`: the commands file was written over; append only |
