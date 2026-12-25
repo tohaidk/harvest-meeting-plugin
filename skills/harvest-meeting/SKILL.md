@@ -134,6 +134,9 @@ Agent tool: `subagent_type: "general-purpose"` with `effort: "low"`, or `"fork"`
 It owns the bridge, the Monitor and the commands file; the main session goes on with its work and gets only the messages
 and the report. Another host: use a sub-agent/background worker if your host has one.
 
+**Join as the signed-in account; never pass `--join-as guest`.** The account is the default, so leave `--join-as` out. Google
+refuses guest bots in many meetings. The only exception: the owner explicitly asks for a guest.
+
 Needs Node 22+ (the bridge uses the global WebSocket); on older Node it exits before joining.
 
 ```bash
@@ -145,16 +148,16 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" "<meet-url>"   --name "S
 Options: `--name`, `--voice` (realtime only: marin meridian stone gleam; your voice otherwise is `--voice-preset`,
 see below), `--voice-strategy direct|realtime`, `--context`,
 `--trigger-words a,b`, `--language en|ru|…`, `--webpage-url URL` (page as the bot camera),
-`--screenshare-url URL`, `--join-as guest|account` (guest shows `--name` on the Meet tile;
-default is the signed-in account), `--webhook-url URL` (events for this bot only; the signing
+`--screenshare-url URL`, `--webhook-url URL` (events for this bot only; the signing
 secret is written once to `<commands>.webhook-secret` — do not print it),
 `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
 instead of the server's `transcript.window`; slower, not needed),
 `--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 
-The realtime voice runs for at most 8 minutes of a call; the bot stays without it. Guest join can be refused by the host; do not retry
-past that. A technical refusal may fall back to the signed-in account, which then shows the
-account name, not `--name`.
+The realtime voice runs for at most 8 minutes of a call; the bot stays without it.
+
+Only when the owner explicitly asked for a guest: `--join-as guest` shows `--name` on the Meet tile. If the guest is refused, do
+not try as a guest again: join as the account, which shows the account name. Harvest may do that switch itself.
 
 ## Your look and voice
 
@@ -276,7 +279,7 @@ The bridge repairs what it can by itself. Never start a second bridge while the 
 | `call.error` with `bot_left: false` | the join was refused, but the bot may be in the meeting: follow `guidance` |
 | `call.error` `busy_single_session` | this agent's bot is in another meeting; end that one first |
 | `call.created` with `guidance` | the bot was in this meeting already, with another `--context`; the bridge took it over and yours was not applied |
-| `client.outdated` | see Update, then join again |
+| `client.outdated` | see Update, then join again. With `bot_left: false` the bot may be in the meeting: follow `guidance` |
 | `stream.closed` with `retry_in_ms` | nothing: the bridge reopens it for 3 to 10 minutes. What people said in the gap is sent when it is back. Chat messages and people joining or leaving in the gap are not |
 | `command.error` with `guidance` | do what it says. `stream_closed`: the command may have worked. `already_run`: the commands file was written over; append only |
 | `call.ended` you did not ask for | if the meeting goes on, start the bridge again for the same link, once |

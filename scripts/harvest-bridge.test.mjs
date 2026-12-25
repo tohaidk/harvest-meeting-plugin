@@ -675,6 +675,14 @@ test('one greeting: the bridge says when Harvest introduces the bot itself, and 
   }
 });
 
+test('the skill and the fork brief say: join as the signed-in account, never as a guest', () => {
+  const read = (file) => readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', file), 'utf8');
+  for (const text of [read('SKILL.md').split(/^## Join/m)[1].split(/^## /m)[0], read('fork-brief.md')]) {
+    assert.match(text, /Join as the signed-in account; never pass `--join-as guest`\./);
+  }
+  assert.doesNotMatch(read('SKILL.md'), /guest\|account/);
+});
+
 test('ack first, never block, one greeting: the skill, the fork brief and the bridge all say it', () => {
   const read = (file) => readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', file), 'utf8');
   const behaviour = read('SKILL.md').split(/^## Behaviour/m)[1];
