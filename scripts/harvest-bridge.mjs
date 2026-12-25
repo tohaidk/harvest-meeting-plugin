@@ -63,7 +63,10 @@ const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
 };
-const meetingUrl = args.find((a) => /^https:\/\//.test(a));
+// The link may come after the options; the value of an option (--webpage-url https://...) is not the link.
+// --turn-window is the only option without a value.
+const optionValue = (i) => /^--/.test(args[i - 1] ?? '') && args[i - 1] !== '--turn-window';
+const meetingUrl = args.find((a, i) => /^https:\/\//.test(a) && !optionValue(i));
 const profileMode = args[0] === 'profile';
 if (!meetingUrl && !profileMode) {
   console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice-preset P] [--voice-speed S] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
