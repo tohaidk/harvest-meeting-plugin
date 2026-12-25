@@ -1,7 +1,8 @@
 {
-  "description": "Tell the meeting the agent is compacting its context, then that it is back; give the compacted agent the meeting back.",
+  "description": "Tell the meeting the agent is compacting its context, then that it is back; give the compacted agent the meeting back. In a live call, a short spoken ack before the first tool, and no foreground waits.",
   "hooks": {
     "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/call-gate.mjs"], "timeout": 5 }] },
       { "matcher": "Bash|PowerShell", "hooks": [
         { "type": "command", "if": "Bash(*harvest-bridge.mjs*)", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/note-runner.mjs"], "timeout": 5 },
         { "type": "command", "if": "PowerShell(*harvest-bridge.mjs*)", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/note-runner.mjs"], "timeout": 5 }

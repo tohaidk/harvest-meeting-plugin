@@ -345,7 +345,7 @@ function noteSession() {
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
   const ours = (act) => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) act(); } catch { /* gone */ } };
   setInterval(() => ours(() => utimesSync(stateFile, new Date(), new Date())), HEARTBEAT_MS).unref();
-  process.on('exit', () => ours(() => rmSync(stateFile)));
+  process.on('exit', () => ours(() => { rmSync(stateFile); rmSync(stateFile.replace(/json$/, 'gate.json'), { force: true }); })); // call-gate.mjs's note goes too
 }
 const LEAVE_TRIES = 3;
 const LEAVE_TIMEOUT_MS = 60_000; // the gateway answers after the bot's last line and the recording's end
@@ -667,13 +667,15 @@ const SUPERSEDED_RULE = 'Rejected as superseded: answer its question together wi
 // What the agent should do about a speak that did not play; floor_timeout gets speak.held / speak.deferred instead.
 const speakGuidance = (r) => r.reason === 'superseded' ? SUPERSEDED_RULE
   : r.status === 'failed' || r.reason === 'stale' ? `Not played. ${NOT_HEARD_RULE}` : undefined;
+// Where the commands file ended when the line was said: call-gate.mjs looks for a speak after it.
+const commandsSize = () => { try { return statSync(commandsFile).size; } catch { return 0; } };
 const flushUserMessage = () => {
   if (!pending.length) return;
   // The rule rides in the envelope (Vadym's idea, 2026-11-17): an LLM client reads files and thinks
   // before it answers, and the person hears silence. A short spoken ack first, then the work, but only when there
   // is work: an answer it can give at once needs no ack (SKILL.md "Ack first, then work", NY call 2026-12-21).
   emit({ event: 'user.message', speaker: pending[0].speaker, text: pending.map((p) => p.text).join(' '),
-    hint: ACK_HINT });
+    commands_at: commandsSize(), hint: ACK_HINT });
   pending = [];
 };
 const flushWithoutWindow = () => {
