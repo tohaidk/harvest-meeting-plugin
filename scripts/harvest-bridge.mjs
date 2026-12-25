@@ -226,12 +226,24 @@ const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
 const isRefused = ({ status, json }) => status >= 400 || NOT_CREATED.has(json.status);
 // already_exists: our bot is in this meeting already.
 const botIdOf = (json) => json.bot_id ?? (json.status === 'already_exists' ? json.session?.session_id : undefined);
-/** The gateway keeps one bot per key and meeting, so the same request again names the bot it made. */
+// Our bot is in this meeting already, with another context. Without one, the gateway hands it over.
+const OTHER_CONTEXT = new Set(['meeting_brief_unbound_adoption', 'meeting_brief_mismatch']);
+let contextDropped = false;
+async function requestBot(timeoutMs) {
+  const r = await tryRest('POST', '/bots', body, timeoutMs());
+  if (!OTHER_CONTEXT.has(r.json.reason) || body.context === undefined) return r;
+  joinUnclear = true; // there is a bot, whatever comes next
+  delete body.context;
+  contextDropped = true;
+  return tryRest('POST', '/bots', body, timeoutMs());
+}
+/**
+ * The gateway keeps one bot per key and meeting, so the same request again names the bot it made. A refusal does not
+ * prove that there is none.
+ */
 async function findUnclearBot() {
-  const r = await tryRest('POST', '/bots', body, JOIN_ANSWER_WAIT_MS);
-  if (isPassing(r.status)) return;
-  if (!isRefused(r)) botId = botIdOf(r.json);
-  joinUnclear = !isRefused(r) && !botId;
+  const r = await requestBot(() => JOIN_ANSWER_WAIT_MS);
+  if (!isPassing(r.status) && !isRefused(r)) botId = botIdOf(r.json);
 }
 /** True when no bot of ours is left in the meeting. */
 async function leaveMeeting() {
@@ -240,7 +252,7 @@ async function leaveMeeting() {
     if (!answered) return false;
   }
   if (!botId && joinUnclear) await findUnclearBot();
-  if (!botId) return !joinUnclear;
+  if (!botId) return !joinUnclear; // unclear still: say that the bot may be there
   for (let i = 1; i <= LEAVE_TRIES; i += 1) {
     const { status, json } = await rest('DELETE', `/bots/${botId}`, undefined, LEAVE_TIMEOUT_MS).catch(() => ({ status: 0 }));
     // 409 without a session: the gateway has no such call any more; with one, stopping the bot failed.
@@ -324,7 +336,7 @@ const joinStartedAt = Date.now();
 async function createBot() {
   for (let i = 0; ; i += 1) {
     const leftMs = () => joinStartedAt + JOIN_CREATE_MAX_MS - Date.now();
-    const r = await tryRest('POST', '/bots', body, Math.min(JOIN_REQUEST_TIMEOUT_MS, leftMs()));
+    const r = await requestBot(() => Math.max(1, Math.min(JOIN_REQUEST_TIMEOUT_MS, leftMs())));
     if (r.status === 0 || r.status >= 500) joinUnclear = true;
     if (!isPassing(r.status) || i >= JOIN_RETRIES || ended || r.retryAfterS > JOIN_RETRY_AFTER_MAX_S) return r;
     const retryInMs = Math.max(JOIN_RETRY_MS * 2 ** i, (r.retryAfterS ?? 0) * 1000);
@@ -369,7 +381,8 @@ if (created.json.webhook_secret) {
   try { chmodSync(secretFile, 0o600); } catch { /* Windows */ }
   emit({ event: 'webhook.ready', path: secretFile, subscription_id: created.json.webhook_subscription_id });
 }
-emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operation_id, state: created.json.state });
+emit({ event: 'call.created', bot_id: botId, operation_id: created.json.operation_id, state: created.json.state,
+  ...(contextDropped ? { guidance: 'The bot was in this meeting already with another context. You have it now; your --context was not applied.' } : {}) });
 
 // 2. Follow the join until it is active or terminal.
 const TERMINAL = new Set(['rejected', 'bot_blocked', 'admission_timeout', 'join_failed', 'disconnected', 'cancelled', 'failed']);

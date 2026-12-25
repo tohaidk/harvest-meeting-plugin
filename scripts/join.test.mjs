@@ -123,19 +123,19 @@ test('the camera page request fails: webpage.error, the call goes on', async () 
 });
 
 // Ctrl-C after the first join request got no answer; `late` answers the requests after it.
-async function interruptedJoin(late, check) {
+async function interruptedJoin(late, check, { args = [], requests = 2 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'harvest-join-'));
   const hook = join(dir, 'signal.mjs');
   writeFileSync(hook, `import { existsSync } from 'node:fs';
 const t = setInterval(() => { if (existsSync(${JSON.stringify(join(dir, 'go'))})) { clearInterval(t); process.emit('SIGINT', 'SIGINT'); } }, 20); t.unref();`);
   let n = 0;
-  const g = await fakeGateway({ onHttp: (req) => (req.method === 'POST' ? (n += 1) === 1 ? null : late(req) : joined(req)) });
-  const b = startBridge(g.api, { dir, env: { ...FAST, HARVEST_JOIN_RETRY_MS: '1000' }, nodeArgs: ['--import', pathToFileURL(hook).href] });
+  const g = await fakeGateway({ onHttp: (req, body) => (req.method === 'POST' ? (n += 1) === 1 ? null : late(req, body) : joined(req)) });
+  const b = startBridge(g.api, { dir, args, env: { ...FAST, HARVEST_JOIN_RETRY_MS: '1000' }, nodeArgs: ['--import', pathToFileURL(hook).href] });
   try {
     assert.ok(await until(() => b.of('call.retrying').length === 1));
     writeFileSync(join(dir, 'go'), '');
     assert.equal(await b.exited, 0);
-    assert.equal(posts(g), 2);
+    assert.equal(posts(g), requests);
     check(g, b.of('call.ended')[0]);
   } finally { b.child.kill(); g.close(); }
 }
@@ -150,10 +150,28 @@ test('... Harvest still does not answer: bot_left is false', () => interruptedJo
   assert.equal(ended.bot_left, false);
 }));
 
-test('... Harvest refuses the join: there is no bot', () => interruptedJoin(() => [409, { status: 'failed', reason: 'no' }], (g, ended) => {
+test('... Harvest refuses the join: that does not prove there is no bot, so bot_left is false', () => interruptedJoin(() => [409, { status: 'failed', reason: 'no' }], (g, ended) => {
   assert.ok(!g.seen.http.includes(LEFT));
-  assert.equal(ended.bot_left, undefined);
+  assert.equal(ended.bot_left, false);
 }));
+
+const otherContext = (reason) => (req, body) => (req.method === 'POST' && body.context ? [409, { status: 'failed', reason }] : joined(req));
+for (const reason of ['meeting_brief_unbound_adoption', 'meeting_brief_mismatch']) {
+  test(`... ${reason}: asked again without the context, the bot is found and leaves`, () => interruptedJoin(otherContext(reason), (g, ended) => {
+    assert.ok(g.seen.http.includes(LEFT));
+    assert.equal(ended.bot_left, undefined);
+  }, { args: ['--context', 'Weekly sync'], requests: 3 }));
+
+  test(`${reason} on the join: the bridge takes the bot over without its context and says so`, async () => {
+    const g = await fakeGateway({ onHttp: otherContext(reason) });
+    const b = startBridge(g.api, { args: ['--context', 'Weekly sync'], env: FAST });
+    try {
+      assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+      assert.match(b.of('call.created')[0].guidance, /context was not applied/);
+      assert.equal(posts(g), 2);
+    } finally { b.child.kill(); g.close(); }
+  });
+}
 
 test('join requests that hang end at one limit for all of them', async () => {
   const started = Date.now();
