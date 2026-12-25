@@ -272,6 +272,7 @@ The bridge repairs what it can by itself. Never start a second bridge while the 
 | no event at all 10 s after the start | read the bridge's own output: it stopped before the join (Node older than 22, no key, a broken `config.json`, a folder it cannot write) and says what to fix |
 | `call.retrying`, `call.status_unavailable` | nothing: Harvest is restarting or the network dropped; the bridge keeps trying |
 | `call.error` | the bridge stopped. Follow `guidance`. HTTP 401: the key is wrong; get a new one, do not retry. 402: see `trial_exhausted` in Behaviour. 429: wait as long as it says. 0 or 5xx: start it once more after a minute |
+| `call.error` with `bot_left: false` | the join was refused, but the bot may be in the meeting: follow `guidance` |
 | `call.error` `busy_single_session` | this key's bot is in another meeting; end that one first |
 | `client.outdated` | see Update, then join again |
 | `stream.closed` with `retry_in_ms` | nothing: the bridge reopens it for 3 to 10 minutes. What people said in the gap is sent when it is back. Chat messages and people joining or leaving in the gap are not |

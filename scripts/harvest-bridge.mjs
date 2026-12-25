@@ -532,15 +532,17 @@ function joinGuidance({ status, json, retryAfterS }) {
   if (isPassing(status)) return 'Harvest did not answer after several tries. Start the bridge for the same link again in a minute; if the bot did get in, that takes it over.';
   return undefined;
 }
+const UNCLEAR_JOIN = 'A join request got no clear answer, so the bot may still be in the meeting. Remove it there, or start the bridge for the same link again and send {"command":"leave"}.';
 claimMeeting();
 creating = createBot();
 const created = await creating;
 if (isPassing(created.status) || isRefused(created)) {
   if (ended) throw STOP; // finish() is already on its way out
-  const guidance = joinGuidance(created);
+  const guidance = [joinGuidance(created), joinUnclear ? UNCLEAR_JOIN : ''].filter(Boolean).join(' ');
   emit({ event: 'call.error', http: created.status, ...created.json,
-    ...(created.json.status === 'busy_single_session' ? { reason: 'busy_single_session' } : {}), ...(guidance ? { guidance } : {}) });
-  console.error(`Could not join (HTTP ${created.status}, ${created.json.reason ?? created.json.status ?? JSON.stringify(created.json.error)}). ${guidance ?? ''}`);
+    ...(created.json.status === 'busy_single_session' ? { reason: 'busy_single_session' } : {}),
+    ...(joinUnclear ? { bot_left: false } : {}), ...(guidance ? { guidance } : {}) });
+  console.error(`Could not join (HTTP ${created.status}, ${created.json.reason ?? created.json.status ?? JSON.stringify(created.json.error)}). ${guidance}`);
   dropClaimWithoutBot();
   quit(1);
   throw STOP;

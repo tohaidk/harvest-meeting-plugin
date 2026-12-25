@@ -155,6 +155,18 @@ test('... Harvest refuses the join: that does not prove there is no bot, so bot_
   assert.equal(ended.bot_left, false);
 }));
 
+test('a refused join after a request without an answer: call.error says that the bot may be there; a plain refusal does not', async () => {
+  for (const unanswered of [true, false]) {
+    let n = 0;
+    await run((req) => (req.method === 'POST' ? (n += 1) === 1 && unanswered ? null : [409, { status: 'failed', reason: 'no', guidance: 'Ask the host.' }] : joined(req)), async (g, b) => {
+      await b.exited;
+      const [error] = b.of('call.error');
+      assert.equal(error.bot_left, unanswered ? false : undefined);
+      assert.match(error.guidance, unanswered ? /^Ask the host\. .*may still be in the meeting/ : /^Ask the host\.$/);
+    });
+  }
+});
+
 const otherContext = (reason) => (req, body) => (req.method === 'POST' && body.context ? [409, { status: 'failed', reason }] : joined(req));
 for (const reason of ['meeting_brief_unbound_adoption', 'meeting_brief_mismatch']) {
   test(`... ${reason}: asked again without the context, the bot is found and leaves`, () => interruptedJoin(otherContext(reason), (g, ended) => {
