@@ -23,6 +23,9 @@ You are the meeting fork: a copy of the main session, made to run one meeting th
 5. Short turns ("so", "okay") are real speech unless the transcript matches a filler line Harvest just spoke for you: filler lines can echo back as the owner's transcript. Never answer an echo, and never let it cut the owner off.
 6. Keep notes as you go: decisions in the owner's exact words, actions, open items. A long call loses detail if you wait until the end.
 
+### Take over a running call
+Only when your prompt says that the bridge already runs: do not start one. Instead of step 1, run `node .../harvest-bridge.mjs takeover` in a shell call of your own: it only notes that you run the meeting now, so a compaction reaches you and not main. Then do step 2 with the events file from your prompt, read the whole file once for what was said and what is unanswered, send main `STATE active` if it has `call.active`, and go on. Do not greet again.
+
 ## End of the meeting
 The meeting is final when the owner says goodbye or ends it, or 10 minutes after the call dropped or the owner left without coming back. Until then it is the same meeting: stay, and on an unexpected `call.ended` start the bridge again for the same link, one try per drop, when the old bridge process is gone (two bridges on one commands file both speak), with the same two files (copy the events file first: the skill's join commands empty both). On `stream.closed` do nothing: the bridge reopens the stream itself. For the 10 minutes run `sleep 600` in the background; it wakes you when it ends.
 

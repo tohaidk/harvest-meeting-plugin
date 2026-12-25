@@ -110,7 +110,19 @@ that only runs the meeting, while you stay free for the owner and for the work t
    the meeting." If it does not come back, append `{"command":"leave"}` to `meeting-commands.jsonl` in the meeting
    folder and tell the owner.
 
+### Hand over a running call
+
+You are the session the user talks to and the bridge runs here already? Hand the call over at once; do not join again.
+
+1. Start the fork with the prompt of step 2 and add: `The bridge already runs. Events file: <path>. Commands file: <path>.
+   Do not start another one; do "Take over a running call" in the brief.` The meeting folder is the folder of these files.
+2. Stop your own watch on the events file, write no more commands, and go on from step 3. Leave the bridge process alone.
+
 ## Join (event-driven, zero tokens while idle)
+
+**The fork does this section, not the session the user talks to** (see "Who joins"). In Claude Code, start it with the
+Agent tool, `subagent_type: "fork"`: it owns the bridge, the Monitor and the commands file, while the main session goes on
+with its work and gets only the messages and the report. No forks: use a sub-agent/background worker if your host has one.
 
 Needs Node 22+ (the bridge uses the global WebSocket); on older Node it exits before joining.
 
@@ -264,6 +276,8 @@ End a call only with `leave`, and wait for `call.ended`.
 
 Learned from real calls. These rules win over anything longer in this file.
 
+- **A fork talks in the call, not the session the user talks to.** You are that session and run the call? Hand it over
+  now ("Who joins"). No forks: a sub-agent/background worker if your host has one. You are the fork: go on, never fork.
 - **Only a `speak` command is heard.** An answer you only write as text in your own turn reaches nobody.
 - **Speak first, think later.** The person is waiting in silence. If a `user.message` for you needs a lookup, a tool,
   or more than a few seconds, send one `speak` of 1-3 words at once ("Let me check." / «Сейчас посмотрю.»), before you

@@ -370,8 +370,10 @@ test('fork: the skill and the brief share one message contract and start no seco
     assert.ok(skill.includes(text), `SKILL.md lacks ${text}`);
     assert.ok(brief.includes(text), `fork-brief.md lacks ${text}`);
   }
-  for (const text of ['subagent_type: "fork"', 'skills/harvest-meeting/fork-brief.md', '2.1.302', 'TaskStop', 'join in this session']) assert.ok(skill.includes(text), text);
-  for (const text of ['READ ONLY', 'to: "main"', 'verbatim', 'filler lines can echo back', 'is NOT a yes']) assert.ok(brief.includes(text), text);
+  for (const text of ['subagent_type: "fork"', 'skills/harvest-meeting/fork-brief.md', '2.1.302', 'TaskStop', 'join in this session', '### Hand over a running call']) assert.ok(skill.includes(text), text);
+  // Said where an agent looks: before the join command and in the rules, with the line for hosts without forks.
+  for (const part of ['## Join', '## Behaviour']) assert.match(skill.replace(/\r\n/g, '\n').split(`\n${part}`)[1].slice(0, 900).replace(/\s+/g, ' '), /fork.*sub-agent\/background worker if your host has one/i, part);
+  for (const text of ['Take over a running call', 'harvest-bridge.mjs takeover', 'READ ONLY', 'to: "main"', 'verbatim', 'filler lines can echo back', 'is NOT a yes']) assert.ok(brief.includes(text), text);
   // The rules behind the ASK, UPDATE and CONTEXT messages, on the side that must keep them.
   const flat = (text) => text.replace(/\s+/g, ' ');
   for (const rule of [/Every `ASK` gets exactly one `ANSWER` with the same id/, /anything of yours over 30 s in the background/,

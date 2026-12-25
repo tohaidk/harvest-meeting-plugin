@@ -13,6 +13,7 @@
 //   --backdrop B              none | grid | matrix | ascii | scan | dots
 //
 //   node harvest-bridge.mjs profile [--name N] [--avatar A] ...   save them for every later call (no flags: show)
+//   node harvest-bridge.mjs takeover   run by the fork that takes over a running call: note-runner.mjs notes it
 //   --voice-strategy S        direct (you speak with tts.speak/speak) | realtime (bot answers, asks you via agent.request)
 //   --context TEXT            meeting background for the bot (up to 4000 chars)
 //   --trigger-words A,B       words the bot answers to
@@ -49,6 +50,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, readConfig } from './config-file.mjs';
+import { HAND_OVER } from './hand-over.mjs';
 import { meetingOf } from './meeting-link.mjs';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
@@ -59,6 +61,10 @@ if (typeof WebSocket !== 'function' || typeof fetch !== 'function') {
 }
 
 const args = process.argv.slice(2);
+if (args[0] === 'takeover') {
+  console.log('Go on with the events file and the commands file of the running bridge.');
+  process.exit(0);
+}
 const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
@@ -316,6 +322,7 @@ setInterval(pump, 500).unref?.();
 // Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id,
 // says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
+let runner = {}; // which agent of the session started this bridge
 if (sessionId) {
   try { noteSession(); } catch { /* the home folder is read-only (a sandbox): only the compaction notice is lost */ }
 }
@@ -324,7 +331,6 @@ function noteSession() {
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
   // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
   const runnerFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.runner.json`);
-  let runner = {};
   try { runner = JSON.parse(readFileSync(runnerFile, 'utf8')); rmSync(runnerFile); } catch { /* not noted */ }
   writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
     ...('agent_id' in runner ? { agent_id: runner.agent_id } : {}) })); // null: the main session
@@ -791,7 +797,8 @@ function openStream() {
       emit({ event: 'stream.reconnected', bot_id: botId });
     } else {
       emit({ event: 'call.bot_ready', bot_id: botId,
-        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
+        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.'
+          + (runner.agent_id ? '' : ` ${HAND_OVER}`) }); // a subagent has the call already
     }
     opened = true;
   };
