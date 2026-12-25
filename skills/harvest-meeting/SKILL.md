@@ -256,7 +256,7 @@ The bridge repairs what it can by itself. Never start a second bridge while the 
 | `command.error` with `guidance` | do what it says. `stream_closed`: the command may have worked. `already_run`: the commands file was written over; append only |
 | `call.ended` you did not ask for | if the meeting goes on, start the bridge again for the same link, once |
 | `call.ended` with `bot_left: false` | the bot is (or may be) still in the meeting without a bridge: follow `guidance`. To go on, or to make it leave, start the bridge for the same link again; if that fails, tell the user to remove the bot |
-| the bridge process is gone without `call.ended` | it was killed and the bot is still in the meeting. Start it again for the same link: it takes the bot over; send `leave` if the call is over |
+| the bridge process is gone without `call.ended` | it was killed. To go on, start it again for the same link within 30 s: it takes the bot over. After that the bot leaves by itself |
 
 End a call only with `leave`, and wait for `call.ended`.
 

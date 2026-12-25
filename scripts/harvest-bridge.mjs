@@ -42,10 +42,12 @@
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { homedir } from 'node:os';
-import { CONFIG_FILE, readConfig } from './config-file.mjs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CONFIG_FILE, readConfig } from './config-file.mjs';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
 // arrive (live 2026-11-17 on Node 18: the caller heard nothing for two minutes).
@@ -325,6 +327,29 @@ const LEAVE_TIMEOUT_MS = 60_000; // the gateway answers after the bot's last lin
 const LEAVE_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 1000;
 const JOIN_ANSWER_WAIT_MS = 15_000;
 const NOT_LEFT = 'Harvest did not confirm the leave, so the bot may still be in the meeting. Remove it in the meeting, or start the bridge for the same link again and send {"command":"leave"}.';
+// A killed bridge cannot leave. leave-guard.mjs outlives it and does, unless a new bridge took the bot over by then.
+const GUARD_GRACE_MS = Number(process.env.HARVEST_LEAVE_GUARD_GRACE_MS) || 30_000;
+const GUARD_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 5000;
+const GUARD_CHECK_MS = 2000;
+let ownerFile;
+function noteOwner() {
+  for (const dir of [join(homedir(), '.harvest', 'bridges'), tmpdir()]) { // the second for a read-only home folder
+    const file = join(dir, `bot-${botId}.pid`);
+    try { mkdirSync(dir, { recursive: true }); writeFileSync(file, String(process.pid), { mode: 0o600 }); return file; } catch { /* next */ }
+  }
+  throw new Error('no folder to write');
+}
+function startLeaveGuard() {
+  if (process.env.HARVEST_LEAVE_GUARD === 'off') return;
+  try {
+    ownerFile = noteOwner();
+    const launcher = spawn(process.execPath, [fileURLToPath(new URL('./leave-guard.mjs', import.meta.url)), 'launch'], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    launcher.on('error', () => {});
+    launcher.stdin.on('error', () => {});
+    launcher.stdin.end(JSON.stringify({ url: `${api}/bots/${botId}`, headers: { Authorization: `Bearer ${key}`, 'X-Harvest-Client': CLIENT },
+      owner: ownerFile, pid: process.pid, checkMs: GUARD_CHECK_MS, graceMs: GUARD_GRACE_MS, retryMs: GUARD_RETRY_MS }));
+  } catch { /* no guard: the call itself works without it */ }
+}
 let creating; // the join request while it is open: the bot it creates has to leave too
 let joinUnclear = false; // a join request got no answer: there may be a bot whose id we do not know
 const NOT_CREATED = new Set(['failed', 'rejected', 'busy_single_session']);
@@ -372,6 +397,7 @@ async function finish(reason, exitCode = 0) {
   ended = true;
   const left = await leaveMeeting();
   if (!left) console.error(NOT_LEFT);
+  else if (ownerFile) rmSync(ownerFile, { force: true }); // nothing left for the guard
   emit({ event: 'call.ended', reason, ...(left ? {} : { bot_left: false, guidance: NOT_LEFT }) });
   quit(exitCode);
 }
@@ -382,6 +408,7 @@ async function finish(reason, exitCode = 0) {
 function giveUp(reason) {
   if (ended) return;
   ended = true;
+  if (ownerFile) rmSync(ownerFile, { force: true }); // the guard must not end the call
   emit({ event: 'call.ended', reason, bot_left: false,
     guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.' });
   quit(1);
@@ -480,6 +507,7 @@ if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
   quit(1);
   throw STOP;
 }
+startLeaveGuard();
 if (created.json.webhook_secret) {
   const secretFile = `${commandsFile}.webhook-secret`;
   writeFileSync(secretFile, `${created.json.webhook_secret}\n`, { mode: 0o600 });
