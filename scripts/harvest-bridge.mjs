@@ -41,7 +41,7 @@
 // prev-slide, goto-slide {slide}, video-play, video-pause, video-restart, stop-share.
 // The key comes from HARVEST_API_KEY or ~/.harvest/config.json {"api_key": "..."}; it is never printed.
 // Requires Node 22+ (global fetch and WebSocket). No npm install.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
@@ -197,6 +197,102 @@ if (!existsSync(commandsFile)) {
   writeFileSync(commandsFile, '', { mode: 0o600 });
   try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
 }
+// The commands file is read from here on, so a `leave` sent while the bot still joins works; section 4 takes over
+// (onCommand) once the stream is open. What the file holds already is from an earlier call.
+const UNFINISHED_LINE_MS = 2000;
+const NEWLINE = 0x0a;
+let onCommand = (cmd, type) => {
+  if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
+  emit({ event: 'command.error', reason: 'stream_not_open', command: type, id: cmd.id });
+};
+// A file written over (`>` for `>>`, an editor, a copy) may hold lines that ran already, an old `leave` among them. They
+// do not run again, and command.error says so; a line appended later always runs.
+const REWRITE_MS = 2000;
+let bytesSeen = readFileSync(commandsFile);
+let fileStamp = '';
+let rewrittenAt = 0;
+let mayRepeat = new Map(); // just after a rewrite: the lines that ran already -> how many times
+const linesDone = countLines(bytesSeen);
+let unfinished = Buffer.alloc(0); // the last line, until its newline is written
+let unfinishedAt = 0;
+/** PowerShell 5 writes UTF-16 (`>>`) or a UTF-8 BOM. JSON in UTF-8 has no zero byte. */
+function decodeLine(bytes) {
+  const line = bytes[0] === 0 ? bytes.subarray(1) : bytes; // the second half of a UTF-16 newline
+  return line.toString(line.includes(0) ? 'utf16le' : 'utf8').replace(/^\uFEFF/, '').trim();
+}
+function countLines(bytes) {
+  const counts = new Map();
+  let rest = bytes;
+  while (rest.length) {
+    const end = rest.indexOf(NEWLINE);
+    const line = decodeLine(end < 0 ? rest : rest.subarray(0, end));
+    if (line) counts.set(line, (counts.get(line) ?? 0) + 1);
+    rest = end < 0 ? rest.subarray(rest.length) : rest.subarray(end + 1);
+  }
+  return counts;
+}
+function isWholeJson(line) {
+  try { JSON.parse(line); return true; } catch { return false; }
+}
+function runLine(line) {
+  if (!line) return;
+  const refuse = (reason, guidance) => emit({ event: 'command.error', reason, line: line.slice(0, 200), guidance });
+  if (line.includes('\uFFFD')) { refuse('invalid_encoding', 'Not run: write the commands file as UTF-8, then send this command again.'); return; }
+  let cmd;
+  try { cmd = JSON.parse(line); } catch { refuse('invalid_json', 'Not run: append one whole JSON object per line, then send this command again.'); return; }
+  const type = cmd?.type || cmd?.command;
+  if (typeof type !== 'string') { refuse('invalid_command', 'Not run: a command is a JSON object with "command" (or "type").'); return; }
+  onCommand(cmd, type);
+}
+function readNewBytes() {
+  let bytes;
+  try {
+    const { mtimeMs, size, ino } = statSync(commandsFile);
+    const stamp = `${mtimeMs} ${size} ${ino}`;
+    if (stamp === fileStamp) return;
+    bytes = readFileSync(commandsFile);
+    fileStamp = stamp;
+  } catch { return; } // deleted, or locked for a moment: the next look reads it
+  const appended = bytes.length >= bytesSeen.length && bytes.subarray(0, bytesSeen.length).equals(bytesSeen);
+  if (!appended) {
+    unfinished = Buffer.alloc(0);
+    mayRepeat = new Map(linesDone);
+    rewrittenAt = Date.now();
+  }
+  const added = appended ? bytes.subarray(bytesSeen.length) : bytes;
+  bytesSeen = bytes;
+  if (!added.length) return;
+  unfinished = Buffer.concat([unfinished, added]);
+  unfinishedAt = Date.now();
+}
+let repeated = [];
+function takeLine(line) {
+  if (!line) return;
+  const times = mayRepeat.get(line) ?? 0;
+  if (times) { mayRepeat.set(line, times - 1); repeated.push(line); return; }
+  linesDone.set(line, (linesDone.get(line) ?? 0) + 1);
+  runLine(line);
+}
+function pump() {
+  if (mayRepeat.size && Date.now() - rewrittenAt > REWRITE_MS) mayRepeat = new Map();
+  readNewBytes();
+  for (let end = unfinished.indexOf(NEWLINE); end >= 0; end = unfinished.indexOf(NEWLINE)) {
+    const line = decodeLine(unfinished.subarray(0, end));
+    unfinished = unfinished.subarray(end + 1);
+    takeLine(line);
+  }
+  // No newline (yet): a whole command runs now, a piece of one waits for the rest.
+  const line = decodeLine(unfinished);
+  if (line && (isWholeJson(line) || Date.now() - unfinishedAt > UNFINISHED_LINE_MS)) { unfinished = Buffer.alloc(0); takeLine(line); }
+  if (repeated.length) {
+    emit({ event: 'command.error', reason: 'already_run', line: repeated.at(-1).slice(0, 200), lines: repeated.length,
+      guidance: 'The commands file was written over; the lines in it that ran before, or were there before this call, were not run again. To repeat a command, append it now. Always append (>>).' });
+    repeated = [];
+  }
+}
+// The interval alone is enough; the watch only makes it faster, and it fails when the file is deleted or watches run out.
+try { watcher = watch(commandsFile, { persistent: true }, pump).on('error', () => {}); } catch { /* the interval reads it */ }
+setInterval(pump, 500).unref?.();
 // Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id,
 // says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
@@ -704,6 +800,7 @@ function commandAnswered({ id, command }) {
 function speakLine(cmd) {
   heldShort = null;
   const texts = speakChunks(cmd.text);
+  if (!texts.length) { emit({ event: 'command.error', reason: 'empty_text', command: cmd.type, id: cmd.id }); return; }
   const g = ++speakGroups;
   let base = cmd.id ?? `speak-${++speakSeq}`;
   const uses = (usedSpeakIds.get(base) ?? 0) + 1;
@@ -827,11 +924,7 @@ async function shareFiles(cmd, type) {
   }
 }
 
-const send = (line) => {
-  if (!line.trim()) return;
-  let cmd;
-  try { cmd = JSON.parse(line); } catch { emit({ event: 'command.error', reason: 'invalid_json' }); return; }
-  const type = cmd.type || cmd.command;
+onCommand = (cmd, type) => {
   if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
   if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
   if (SPEAK.has(type) && typeof cmd.text === 'string') { speakLine({ ...cmd, type }); return; }
@@ -839,17 +932,4 @@ const send = (line) => {
   if (type === 'interrupt' || type === 'audio.clear' || type === 'audio-clear') dropAllUnsent('interrupt');
   sendCmd({ ...cmd, type });
 };
-let offset = statSync(commandsFile).size;
-const pump = () => {
-  const size = statSync(commandsFile).size;
-  if (size <= offset) { offset = Math.min(offset, size); return; }
-  const fd = openSync(commandsFile, 'r');
-  const buf = Buffer.alloc(size - offset);
-  readSync(fd, buf, 0, buf.length, offset);
-  closeSync(fd);
-  offset = size;
-  for (const line of buf.toString('utf8').split('\n')) send(line);
-};
-watcher = watch(commandsFile, { persistent: true }, pump);
-setInterval(pump, 500).unref?.();
-if (!process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', send);
+if (!process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', (line) => runLine(line.trim()));
