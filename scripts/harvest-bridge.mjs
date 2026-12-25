@@ -13,6 +13,7 @@
 //   --backdrop B              room | none | grid | matrix | ascii | scan | dots
 //
 //   node harvest-bridge.mjs profile [--name N] [--avatar A] ...   save them for every later call (no flags: show)
+//   node harvest-bridge.mjs takeover   run by the fork that takes over a running call: note-runner.mjs notes it
 //   --voice-strategy S        direct (you speak with tts.speak/speak) | realtime (bot answers, asks you via agent.request)
 //   --context TEXT            meeting background for the bot (up to 4000 chars)
 //   --trigger-words A,B       words the bot answers to
@@ -49,6 +50,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_FILE, readConfig } from './config-file.mjs';
+import { HAND_OVER } from './hand-over.mjs';
 import { meetingOf } from './meeting-link.mjs';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
@@ -59,6 +61,10 @@ if (typeof WebSocket !== 'function' || typeof fetch !== 'function') {
 }
 
 const args = process.argv.slice(2);
+if (args[0] === 'takeover') {
+  console.log('Go on with the events file and the commands file of the running bridge.');
+  process.exit(0);
+}
 const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 && args[i + 1] !== undefined ? args[i + 1] : fallback;
@@ -316,6 +322,7 @@ setInterval(pump, 500).unref?.();
 // Claude Code: the plugin's compaction hook (compact-notice.mjs) finds this meeting by session id,
 // says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
+let runner = {}; // which agent of the session started this bridge
 if (sessionId) {
   try { noteSession(); } catch { /* the home folder is read-only (a sandbox): only the compaction notice is lost */ }
 }
@@ -324,7 +331,6 @@ function noteSession() {
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
   // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
   const runnerFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.runner.json`);
-  let runner = {};
   try { runner = JSON.parse(readFileSync(runnerFile, 'utf8')); rmSync(runnerFile); } catch { /* not noted */ }
   writeFileSync(stateFile, JSON.stringify({ pid: process.pid, commands: commandsFile, events: eventsFile, url: meetingUrl,
     ...('agent_id' in runner ? { agent_id: runner.agent_id } : {}) })); // null: the main session
@@ -557,6 +563,7 @@ const JOIN_SILENCE_MS = Number(process.env.HARVEST_JOIN_SILENCE_MS) || 3 * 60_00
 const JOIN_POLL_MS = Number(process.env.HARVEST_JOIN_POLL_MS) || 3000;
 const JOIN_POLL_TIMEOUT_MS = 20_000;
 let last = '';
+let botStatus = {};
 let answeredAt = Date.now();
 let silent = false;
 for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL_MS)) {
@@ -571,6 +578,7 @@ for (; Date.now() - joinStartedAt < JOIN_MAX_MS && !ended; await sleep(JOIN_POLL
   answeredAt = Date.now();
   if (s.status === 401 || s.status === 403) await finish('unauthorized');
   if (ended) break;
+  botStatus = s.json;
   const state = s.json.state || s.json.status || 'unknown';
   // A queued join gets its operation id only now.
   if (s.json.operation_id && s.json.operation_id !== claim.operation_id) noteClaim({ operation_id: s.json.operation_id });
@@ -601,6 +609,8 @@ let turnWaitMs = turnWindow ? NO_WINDOW_YET_MS : vadTimeoutMs;
 let windowSeen = false;
 const saidByFallback = new Set(); // seqs already in a user.message when their window comes late
 let greeted = false;
+// Harvest says the intro itself unless the owner turned it off; a gateway without the field always does.
+const introduced = botStatus.introduced !== false;
 // One person = their tile id; a name only when the event has no id (two people can share a name).
 const personKey = (p) => p.participant_id || p.name;
 const joinedKeys = new Set();
@@ -610,7 +620,9 @@ const BOT_NAME = /^\s*harvest\b|\bnote[ -]?taker\b|\b(?:fathom|otter\.ai|otterpi
 const greet = (name) => {
   if (greeted || !name || BOT_NAME.test(name)) return;
   greeted = true;
-  emit({ event: 'greeting.prompt', name, hint: 'Someone joined. Greet once, briefly, if it fits.' });
+  emit({ event: 'greeting.prompt', name, introduced, hint: introduced
+    ? 'Someone joined. Harvest introduces you itself: do not greet or introduce yourself, wait until someone talks to you.'
+    : 'Someone joined. Greet once, briefly, if it fits.' });
 };
 // The body announces the people already in the call ~2 s after admission, before this stream opens
 // (it opens at 'active', ~10 s later), so those joins never reach it. The gateway sends who is there
@@ -631,8 +643,8 @@ function reportSnapshot(participants) {
   }
   for (const p of people) greet(p.name);
 }
-const ACK_HINT = 'If this is for you and the answer needs a lookup or a tool: at once, before thinking, speak a '
-  + '1-3 word acknowledgment in their language, then work. If you can answer at once, just answer.';
+const ACK_HINT = 'If this is for you: speak first, before any tool call or thinking. If you can answer at once, just answer; else a 1-3 word '
+  + 'acknowledgment in their language of what you heard or will do ("Checking the deploy."), then work. Never sleep or wait in the foreground.';
 // One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
 // SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
 // so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,
@@ -793,7 +805,9 @@ function openStream() {
       emit({ event: 'stream.reconnected', bot_id: botId });
     } else {
       emit({ event: 'call.bot_ready', bot_id: botId,
-        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
+        hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short. '
+          + 'Speak before any tool call. Never run sleep, a polling loop or a long command in the foreground: you hear nobody meanwhile.'
+          + (runner.agent_id ? '' : ` ${HAND_OVER}`) }); // a subagent has the call already
     }
     opened = true;
   };

@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, write
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fakeGateway, startBridge as startCall, until } from './fake-gateway.mjs';
 
 process.env.HARVEST_LEAVE_GUARD = 'off'; // leave-guard.test.mjs covers it
 const scriptsDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -139,6 +140,36 @@ test('nobody noted who started the bridge: a compacted subagent gets the text th
   assert.ok(compacted('s7', {}).includes('If you handed this call to a meeting fork'));
   hook({ session_id: 's7', agent_id: 'a1', agent_type: 'fork', hook_event_name: 'PreCompact' });
   assert.equal(readFileSync(b.commands, 'utf8'), '');
+  await b.stop();
+});
+
+test('call.bot_ready tells the main session to hand the call to a fork; a subagent that runs it is not told', async () => {
+  const g = await fakeGateway();
+  try {
+    for (const [session, agent, told] of [['h1', {}, true], ['h2', { agent_id: 'a1', agent_type: 'fork' }, false], ['h3', undefined, true]]) {
+      if (agent) note(session, agent);
+      const b = startCall(g.api, { env: { HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: session } });
+      assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+      const { hint } = b.of('call.bot_ready')[0];
+      assert.match(hint, /low reasoning effort/);
+      assert.equal(hint.includes('effort "low"') && hint.includes('subagent_type "fork"') && hint.includes('sub-agent/background worker if your host has one'), told, session);
+      b.child.kill();
+      await b.exited;
+    }
+  } finally { g.close(); }
+});
+
+test('a fork takes a running call over: compaction reaches the fork, the main session says nothing in the room', async () => {
+  note('s8', {});
+  const b = await startBridge('s8');
+  assert.match(compacted('s8', {}), /hand the call over now/);
+  const fork = { agent_id: 'a1', agent_type: 'fork' };
+  note('s8', fork, `node "${join(scriptsDir, 'harvest-bridge.mjs')}" takeover`);
+  hook({ session_id: 's8', hook_event_name: 'PreCompact' });
+  assert.equal(readFileSync(b.commands, 'utf8'), '');
+  assert.ok(compacted('s8', fork).includes('You are the meeting fork'));
+  assert.equal(JSON.parse(readFileSync(b.state, 'utf8')).pid, b.child.pid);
+  assert.equal(spawnSync(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), 'takeover'], { env }).status, 0);
   await b.stop();
 });
 
