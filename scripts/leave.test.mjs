@@ -147,7 +147,7 @@ test('a home folder that cannot be written: the meeting still starts, only the c
   const home = join(dir, 'home');
   writeFileSync(home, 'not a folder');
   const g = await fakeGateway();
-  const b = startBridge(g.api, { dir, env: { HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: 's1' } });
+  const b = startBridge(g.api, { dir, env: { HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: 's1', HARVEST_NOTE_SESSION: 'on' } });
   try {
     assert.ok(await until(() => b.of('call.bot_ready').length === 1));
   } finally { b.child.kill(); g.close(); }

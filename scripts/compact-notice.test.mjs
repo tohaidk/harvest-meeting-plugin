@@ -5,13 +5,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeGateway, startBridge as startCall, until } from './fake-gateway.mjs';
 
 process.env.HARVEST_LEAVE_GUARD = 'off'; // leave-guard.test.mjs covers it
+process.env.HARVEST_NOTE_SESSION = 'on'; // these bridges are on a fake gateway and still note their session
 const scriptsDir = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const HOOK = join(scriptsDir, 'compact-notice.mjs');
 const home = mkdtempSync(join(tmpdir(), 'harvest-home-'));
@@ -41,7 +42,7 @@ async function startBridge(session) {
 
 test('bridge records its session; hook speaks before and after compaction; file removed on exit', async () => {
   const b = await startBridge('s1');
-  assert.deepEqual(JSON.parse(readFileSync(b.state, 'utf8')), { pid: b.child.pid, commands: b.commands, events: b.events, url: URL_ });
+  assert.deepEqual(JSON.parse(readFileSync(b.state, 'utf8')), { session_id: 's1', pid: b.child.pid, commands: b.commands, events: b.events, url: URL_ });
 
   const pre = hook({ hook_event_name: 'PreCompact', session_id: 's1', trigger: 'auto' });
   assert.deepEqual([pre.status, pre.stdout], [0, '']);
@@ -54,6 +55,32 @@ test('bridge records its session; hook speaks before and after compaction; file 
 
   await b.stop();
   assert.equal(existsSync(b.state), false);
+});
+
+test('only the session of a live bridge hears of the meeting: not another session, not after the heartbeat stopped', async () => {
+  const b = await startBridge('own');
+  const compacted = (session) => hook({ hook_event_name: 'SessionStart', session_id: session, source: 'compact' }).stdout;
+  assert.match(compacted('own'), /STILL IN A LIVE HARVEST MEETING/);
+  // The same live bridge under the name of another session, and a file from before session_id was written.
+  const state = JSON.parse(readFileSync(b.state, 'utf8'));
+  writeFileSync(join(bridges, 'foreign.json'), JSON.stringify(state));
+  writeFileSync(join(bridges, 'old.json'), JSON.stringify({ ...state, session_id: undefined }));
+  assert.deepEqual([compacted('foreign'), compacted('old')], ['', '']);
+  // The pid is alive, but nobody touched the file: the bridge was killed and the pid was given to another process.
+  const before = new Date(Date.now() - 3 * 60_000);
+  utimesSync(b.state, before, before);
+  assert.equal(compacted('own'), '');
+  hook({ hook_event_name: 'PreCompact', session_id: 'own' });
+  assert.equal(readFileSync(b.commands, 'utf8'), '');
+  await b.stop();
+});
+
+test('a bridge on a gateway of this machine (a test suite) does not take the session of whoever runs it', async () => {
+  const g = await fakeGateway();
+  const b = startCall(g.api, { env: { HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: 'suite', HARVEST_NOTE_SESSION: '' } });
+  assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+  assert.equal(existsSync(join(bridges, 'suite.json')), false);
+  b.child.kill(); g.close();
 });
 
 test('after compaction SessionStart gives the agent the meeting; other sources and sessions get nothing', async () => {
@@ -205,7 +232,7 @@ test('hook is a silent no-op when the bridge is gone or the input is junk', () =
   writeFileSync(cmd, '');
   mkdirSync(bridges, { recursive: true });
   const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
-  writeFileSync(join(bridges, 'stale.json'), JSON.stringify({ pid: Number(dead), commands: cmd }));
+  writeFileSync(join(bridges, 'stale.json'), JSON.stringify({ session_id: 'stale', pid: Number(dead), commands: cmd }));
 
   const r = hook({ hook_event_name: 'PreCompact', session_id: 'stale' });
   assert.deepEqual([r.status, r.stdout, readFileSync(cmd, 'utf8')], [0, '', '']);
