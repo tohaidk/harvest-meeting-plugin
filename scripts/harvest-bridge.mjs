@@ -32,7 +32,7 @@
 // Events have an "event" field: call.created, call.bot_waiting_room, call.bot_ready, transcript.final,
 // user.message, greeting.prompt, participant.joined, participant.left, chat.received, active_speaker,
 // agent.request, command.ack, command.error, speak.held, speak.deferred, speak.dropped, client.outdated,
-// stream.error, stream.closed, stream.reconnected, call.ended,
+// stream.error, stream.closed, stream.reconnected, stream.gap, call.ended,
 // plus raw stream events.
 // Commands: {"command":"tts.speak","text":"Hi"} or {"type":"speak","text":"Hi"}; chat, raise-hand, lower-hand,
 // screenshare.start {url}, update-job {job_id, state} (speak takes job {id, state: start|done, eta_s}), tasks.set, set_state, mic {action}, inject.natural, leave, ...
@@ -108,14 +108,19 @@ const emit = (event) => {
   appendFileSync(eventsFile, line + '\n', { mode: 0o600 });
   process.stdout.write(line + '\n');
 };
-const rest = async (method, path, body) => {
+let botId;
+let ws;
+let ended = false;
+const rest = async (method, path, body, timeoutMs) => {
   const res = await fetch(api + path, {
     method,
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'X-Harvest-Client': CLIENT },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const json = await res.json().catch(() => ({}));
-  if (res.status === 426 && json.error?.code === 'client_outdated') {
+  // Only before the join: a call that runs already is not ended over it.
+  if (res.status === 426 && json.error?.code === 'client_outdated' && !botId) {
     const { required, current, update } = json.error;
     console.error(`harvest-meeting ${current ?? CLIENT} is too old; the gateway needs ${required}. Update the plugin: ${update ?? 'claude plugin update harvest-meeting@harvest'}`);
     emit({ event: 'client.outdated', required, current, update });
@@ -123,6 +128,10 @@ const rest = async (method, path, body) => {
   }
   return { status: res.status, json };
 };
+/** Like rest(), but a request that got no answer is status 0, not an exception. */
+const tryRest = (...request) => rest(...request).catch((error) => ({ status: 0,
+  json: { error: 'gateway_unreachable', reason: 'gateway_unreachable', detail: error.cause?.code ?? error.name } }));
+const isPassing = (status) => status === 0 || status === 426 || status === 429 || status >= 500;
 
 // The agent's own look and voice, the same field names as PATCH /v1/profile.
 const LOOK = { avatar: 'avatar_slug', 'voice-preset': 'voice_preset', 'voice-speed': 'voice_speed', color: 'color', backdrop: 'backdrop_slug' };
@@ -153,9 +162,6 @@ if (sessionId) {
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
   process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
 }
-let botId;
-let ws;
-let ended = false;
 
 async function finish(reason) {
   if (ended) return;
@@ -164,6 +170,17 @@ async function finish(reason) {
   emit({ event: 'call.ended', reason });
   try { ws?.close(); } catch { /* closed */ }
   setTimeout(() => process.exit(0), 300);
+}
+/**
+ * The bridge cannot go on, the call can: the bot stays, and a new bridge on the same link takes it over. Only
+ * `leave`, a stopped bridge or the end of the meeting takes the bot out.
+ */
+function giveUp(reason) {
+  if (ended) return;
+  ended = true;
+  emit({ event: 'call.ended', reason, bot_left: false,
+    guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.' });
+  setTimeout(() => process.exit(1), 300);
 }
 process.on('SIGINT', () => void finish('interrupted'));
 process.on('SIGTERM', () => void finish('terminated'));
@@ -201,7 +218,8 @@ if (created.status >= 400 || created.json.status === 'failed' || created.json.st
   emit({ event: 'call.error', http: created.status, ...created.json });
   process.exit(1);
 }
-botId = created.json.bot_id;
+// already_exists: our bot is in this meeting already, without a bridge; take it over.
+botId = created.json.bot_id ?? (created.json.status === 'already_exists' ? created.json.session?.session_id : undefined);
 if (typeof botId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) {
   emit({ event: 'call.error', reason: 'invalid_bot_id' });
   process.exit(1);
@@ -315,22 +333,51 @@ const windowPauseMs = flag('window-pause-ms');
 // dropped after ~2 min and the bot left). Node's WebSocket cannot ping, so send a command the gateway answers with
 // unknown_command and does nothing else.
 const KEEPALIVE_MS = Number(process.env.HARVEST_KEEPALIVE_MS) || 30_000;
-// A dropped stream is opened again: 1, 2, 4, 8, 16 s apart. Only when all of them fail does the bot leave.
+// No message at all this long after a keepalive, or no handshake: the connection is dead, though no close ever came
+// (Wi-Fi change, laptop sleep; the system itself notices after many minutes).
+const ANSWER_MS = Number(process.env.HARVEST_STREAM_ANSWER_MS) || 15_000;
+// A dropped stream is opened again: 1, 2, 4, 8, then every 15 s, over 3 minutes: a gateway restart or a network change.
+// When all of them fail the bridge ends, and the bot stays for the next one.
 const RETRY_MS = Number(process.env.HARVEST_STREAM_RETRY_MS) || 1000;
-const MAX_RETRIES = 5;
+const RETRY_CAP = 15;
+const MAX_RETRIES = 16;
 const STABLE_MS = 30_000; // a stream that lived this long earns a new set of retries
 let retries = 0;
 let opened = false;
 let lastSeq; // the last final heard: a reopened stream continues after it
+let reopenedAt = 0;
+let endCheck; // session.ended came: is the bot really out?
+let dropStream = () => {};
+const CHECK_TIMEOUT_MS = 10_000;
+const IN_CALL = new Set(['active', 'reconnecting', 'admitted']);
+/** session.ended also comes while the gateway has lost its own connection to a bot that is still in the call. */
+async function isOut() {
+  const { status, json } = await tryRest('GET', `/bots/${botId}`, undefined, CHECK_TIMEOUT_MS);
+  if (isPassing(status) || IN_CALL.has(json.state)) return false;
+  // Just after a drop the gateway may not know the bot yet; only a real end state counts then.
+  return TERMINAL.has(json.state) || Date.now() - reopenedAt > STABLE_MS;
+}
+/** A restarted gateway counts the lines from 1 again: after our old cursor it would send nothing for a long time. */
+async function checkCursor() {
+  if (!lastSeq) return;
+  const { json } = await tryRest('GET', `/sessions/${botId}/context`, undefined, CHECK_TIMEOUT_MS);
+  if (Number.isInteger(json.cursor) && json.cursor < lastSeq) { lastSeq = 0; saidByFallback.clear(); }
+}
 const onMessage = (m) => {
   let e;
   try { e = JSON.parse(String(m.data)); } catch { return; }
   const { type, ...data } = e;
   if (type === 'result' && data.id === 'keepalive') return;
   if (type === 'transcript.final' && Number.isInteger(data.seq)) lastSeq = data.seq;
-  // The lines after our cursor are no longer kept; the call goes on. The gateway closes the stream next: reopen it from
-  // the latest line.
-  if (type === 'session.ended' && data.status === 'cursor_expired') { lastSeq = data.cursor; return; }
+  // We are further behind than the lines the gateway keeps (50); the call goes on. It closes the stream next: reopen it
+  // from the oldest line it still has.
+  if (type === 'session.ended' && data.status === 'cursor_expired') {
+    const from = data.oldest_available_cursor ?? data.cursor;
+    emit({ event: 'stream.gap', missed_lines: from - (lastSeq ?? 0),
+      guidance: 'These lines of the meeting are lost. If you need them, ask the room.' });
+    lastSeq = from;
+    return;
+  }
   if (type === 'result') {
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
     emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
@@ -370,46 +417,74 @@ const onMessage = (m) => {
     if (personKey(data)) joinedKeys.add(personKey(data));
     greet(data.name);
   }
-  if (type === 'session.ended') void finish(data.reason || 'session_ended');
+  if (type === 'session.ended' && !endCheck) {
+    endCheck = isOut().then((out) => {
+      endCheck = undefined;
+      if (out) void finish(data.reason || 'session_ended');
+      else dropStream({ reason: data.reason || 'session_ended' });
+    });
+  }
 };
 function openStream() {
   const query = new URLSearchParams({ partials: 'false', ...(windowPauseMs ? { window_pause_ms: windowPauseMs } : {}),
     ...(opened ? { cursor: String(lastSeq ?? 0) } : {}) });
-  ws = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?${query}`,
+  const socket = new WebSocket(`${api.replace(/^http/, 'ws')}/sessions/${botId}/stream?${query}`,
     { protocols: ['harvest.v1', `harvest.bearer.${key}`], headers: { 'X-Harvest-Client': CLIENT } });
+  ws = socket;
   let keepalive;
   let openedAt;
   let dropped = false;
-  ws.onmessage = onMessage;
-  ws.onerror = (e) => {
+  let answerTimer = setTimeout(() => drop({ reason: 'connect_timeout' }), ANSWER_MS);
+  const answered = () => { clearTimeout(answerTimer); answerTimer = undefined; };
+  dropStream = drop;
+  socket.onmessage = (m) => { answered(); onMessage(m); };
+  socket.onerror = (e) => {
     emit({ event: 'stream.error', message: e.message || e.error?.message });
     // Node 22 sends no close event for a connection that never opened.
     if (!openedAt) drop({ reason: 'connect_failed' });
   };
-  ws.onopen = () => {
+  socket.onopen = () => {
+    answered();
     openedAt = Date.now();
-    keepalive = setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"ping","id":"keepalive"}'); }, KEEPALIVE_MS);
-    if (opened) emit({ event: 'stream.reconnected', bot_id: botId });
-    else {
+    keepalive = setInterval(() => {
+      if (socket.readyState !== 1) return;
+      socket.send('{"type":"ping","id":"keepalive"}');
+      answerTimer ??= setTimeout(() => drop({ reason: 'no_answer' }), ANSWER_MS);
+    }, KEEPALIVE_MS);
+    if (opened) {
+      reopenedAt = openedAt;
+      emit({ event: 'stream.reconnected', bot_id: botId });
+    } else {
       emit({ event: 'call.bot_ready', bot_id: botId,
         hint: 'You are in a live meeting: switch to low reasoning effort until it ends and keep replies short.' });
     }
     opened = true;
   };
-  ws.onclose = (e) => drop(e);
+  socket.onclose = (e) => { if (!endCheck) drop(e); };
   function drop({ code, reason }) {
     clearInterval(keepalive);
+    answered();
     if (ended || dropped) return;
     dropped = true;
+    // What a dead connection still delivers later comes on the new stream too.
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onopen = null;
+    socket.close();
     if (openedAt && Date.now() - openedAt >= STABLE_MS) retries = 0;
-    const retryInMs = retries < MAX_RETRIES ? RETRY_MS * 2 ** retries : undefined;
+    const retryInMs = retries < MAX_RETRIES ? RETRY_MS * Math.min(2 ** retries, RETRY_CAP) : undefined;
     retries += 1;
     emit({ event: 'stream.closed', code, reason, retry_in_ms: retryInMs });
     // The window for these lines went with the stream.
     flushWithoutWindow();
     failSpeaksInFlight();
-    if (retryInMs === undefined) void finish('stream_closed');
-    else setTimeout(() => { if (!ended) openStream(); }, retryInMs);
+    if (retryInMs === undefined) giveUp('stream_closed');
+    else {
+      setTimeout(async () => {
+        await checkCursor();
+        if (!ended) openStream();
+      }, retryInMs);
+    }
   }
 }
 openStream();

@@ -151,7 +151,7 @@ Then watch events with your streaming primitive (Claude Code: Monitor with `time
 it ends after 30 minutes at most, so start it again on its expiry notice and read what came in between):
 
 ```bash
-tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|job\.result|client\.outdated|command\.error|stream\.(error|closed|reconnected))"'
+tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|job\.result|client\.outdated|command\.error|stream\.(error|closed|reconnected|gap))"'
 ```
 
 `--line-buffered` is required. `-s 0.1` makes GNU tail (Linux, Git Bash) check every 0.1 s, not every second;
@@ -226,6 +226,8 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `agent.request` | realtime: the bot needs you (`request_id`, `revision`, `handoff.task`) |
 | `command.ack` / `command.error` | outcome of your command |
 | `stream.closed` → `stream.reconnected` | the connection dropped (`code`, `reason`); the bridge reopens it itself, do not join again. Send a command refused with `stream_not_open` again afterwards |
+| `stream.gap` | the connection was away so long that the gateway no longer has `missed_lines` lines of the meeting |
+| `call.ended` with `bot_left: false` | the bridge lost Harvest for over 3 minutes and stopped; the bot is still in the meeting. Start the bridge for the same link again to take it over |
 | `speak.held` | a short line was not played because someone was talking; it plays once the room is quiet |
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
 | `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |
