@@ -26,6 +26,8 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-register.mjs" verify --email you@exa
 
 The key is saved to `~/.harvest/config.json` (mode 600). Never print the key, never put it in a
 URL, chat or commit. A key from the dashboard (tryharvest.ai → Developers → Quick Install) works too.
+`verify` failed with `invalid_or_expired_code`: ask the user to check the code in the newest email; if it is right, run
+`send` again. Do not guess codes: too many tries block sign-up for a while.
 
 ## Who joins: a fork of your session (default)
 
@@ -151,7 +153,7 @@ Then watch events with your streaming primitive (Claude Code: Monitor with `time
 it ends after 30 minutes at most, so start it again on its expiry notice and read what came in between):
 
 ```bash
-tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.request|participant\.(joined|left)|chat\.received|speak\.deferred|job\.result|client\.outdated|command\.error|stream\.(error|closed|reconnected|gap))"'
+tail -n 0 -F $(tail --version >/dev/null 2>&1 && echo "-s 0.1") "$EVENTS" | grep --line-buffered -E '"event":"(call\.[a-z_]+|user\.message|greeting\.prompt|agent\.(request|leave_request)|participant\.(joined|left)|chat\.received|speak\.deferred|job\.result|client\.outdated|command\.error|stream\.(error|closed|reconnected|gap))"'
 ```
 
 `--line-buffered` is required. `-s 0.1` makes GNU tail (Linux, Git Bash) check every 0.1 s, not every second;
@@ -174,6 +176,10 @@ echo '{"command":"raise-hand"}' >> "$COMMANDS"
 echo '{"command":"screenshare.start","url":"https://example.com/slides"}' >> "$COMMANDS"
 echo '{"command":"leave"}' >> "$COMMANDS"
 ```
+
+Always append with `>>`, one whole JSON object per line, as UTF-8 (PowerShell: `Add-Content -Encoding utf8`). A line that
+cannot be read gives `command.error` with `reason` `invalid_json`, `invalid_encoding` or `invalid_command` and did nothing:
+write it again. Before `call.bot_ready` only `leave` works.
 
 Commands (AgentCall or Harvest names): `tts.speak`/`speak` (`text`), `send_chat`/`chat`, `raise-hand`/`raise_hand`,
 `lower-hand`, `reaction` (`emoji`), `interrupt`/`audio.clear`, `participants`, `screenshot.take`,
@@ -232,7 +238,26 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
 | `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |
 | `client.outdated` | the plugin is too old for the gateway (`required`, `current`); the bridge exits — see Update |
+| `agent.leave_request` | a participant asked the bot to leave; send `leave` if the meeting is done for you |
 | `call.max_duration_warning`, `call.ended` | time is nearly up / the bot left; stop watching |
+
+## When something goes wrong
+
+The bridge repairs what it can by itself. Never start a second bridge while the first one runs, and never retry in a loop.
+
+| you see | do |
+|---|---|
+| no event at all 10 s after the start | read the bridge's own output: it stopped before the join (Node older than 22, no key, a broken `config.json`, a folder it cannot write) and says what to fix |
+| `call.retrying`, `call.status_unavailable` | nothing: Harvest is restarting or the network dropped; the bridge keeps trying |
+| `call.error` | the bridge stopped. Follow `guidance`. HTTP 401: the key is wrong; get a new one, do not retry. 402: see `trial_exhausted` in Behaviour. 429: wait as long as it says. 0 or 5xx: start it once more after a minute |
+| `call.error` `busy_single_session` | this key's bot is in another meeting; end that one first |
+| `client.outdated` | see Update, then join again |
+| `stream.closed` with `retry_in_ms` | nothing: the bridge reopens it for about 3 minutes. Chat, joins and leaves from the gap are not sent again; what people said is |
+| `call.ended` you did not ask for | if the meeting goes on, start the bridge again for the same link, once |
+| `call.ended` with `bot_left: false` | the bot is (or may be) still in the meeting without a bridge: follow `guidance`. To go on, or to make it leave, start the bridge for the same link again; if that fails, tell the user to remove the bot |
+| the bridge process is gone without `call.ended` | it was killed and the bot is still in the meeting. Start it again for the same link: it takes the bot over; send `leave` if the call is over |
+
+End a call with `leave` and wait for `call.ended`; do not kill the bridge process.
 
 ## Behaviour
 
