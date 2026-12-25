@@ -725,7 +725,7 @@ const onMessage = (m) => {
   // from the oldest line it still has.
   if (type === 'session.ended' && data.status === 'cursor_expired') {
     const from = data.oldest_available_cursor ?? data.cursor;
-    emit({ event: 'stream.gap', missed_lines: from - (lastSeq ?? 0),
+    emit({ event: 'stream.gap', missed_lines: data.missed_lines ?? from - (lastSeq ?? 0),
       guidance: 'These lines of the meeting are lost. If you need them, ask the room.' });
     lastSeq = from;
     return;
