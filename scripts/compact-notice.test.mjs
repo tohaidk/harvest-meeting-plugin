@@ -22,7 +22,7 @@ const wait = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await new Pr
 // Bridge whose POST /bots hangs until release(): it is alive with its state file written.
 async function startBridge(session) {
   let release;
-  const server = createServer((req, res) => { release = () => { res.writeHead(500); res.end('{}'); }; });
+  const server = createServer((req, res) => { release = () => { res.writeHead(400); res.end('{}'); }; });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const dir = mkdtempSync(join(tmpdir(), 'harvest-bridge-'));
   const commands = join(dir, 'cmd.jsonl');
