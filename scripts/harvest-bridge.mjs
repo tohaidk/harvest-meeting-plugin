@@ -44,7 +44,7 @@
 import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readSync, closeSync, rmSync, statSync, writeFileSync, readFileSync, watch } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
-import { extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 
 // Fail before joining: without a global WebSocket the bot would join and then no event would ever
 // arrive (live 2026-11-17 on Node 18: the caller heard nothing for two minutes).
@@ -103,11 +103,31 @@ function readKey() {
   try { return JSON.parse(readFileSync(join(homedir(), '.harvest', 'config.json'), 'utf8')).api_key || ''; } catch { return ''; }
 }
 
+// A full disk or a file another program locks must not end the call: the lines wait and are written as soon as it works.
+const EVENTS_RETRY_MS = 500;
+let unwritten = '';
+let unwrittenTimer;
+function writeEvents() {
+  clearTimeout(unwrittenTimer);
+  unwrittenTimer = undefined;
+  try {
+    appendFileSync(eventsFile, unwritten, { mode: 0o600 });
+    unwritten = '';
+  } catch (error) {
+    if (!writeEvents.failed) console.error(`Cannot write the events file ${eventsFile} (${error.code}); trying again.`);
+    writeEvents.failed = true;
+    unwrittenTimer = setTimeout(writeEvents, EVENTS_RETRY_MS);
+  }
+}
 const emit = (event) => {
   const line = JSON.stringify({ ts: new Date().toISOString(), ...event });
-  appendFileSync(eventsFile, line + '\n', { mode: 0o600 });
+  unwritten += line + '\n';
+  writeEvents();
   process.stdout.write(line + '\n');
 };
+// Whoever read our output may be gone; the files still work.
+process.stdout.on('error', () => {});
+process.stderr.on('error', () => {});
 let botId;
 let ws;
 let ended = false;
@@ -143,6 +163,14 @@ if (profileMode) {
   process.exit(res.status >= 400 ? 1 : 0);
 }
 
+// Before the join: a path that cannot be written must not leave a bot in the meeting that nobody hears.
+try {
+  for (const file of [eventsFile, commandsFile]) mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(eventsFile, '', { mode: 0o600 });
+} catch (error) {
+  console.error(`Cannot write ${error.path ?? eventsFile} (${error.code}). Give --output and --commands paths you can write.`);
+  process.exit(2);
+}
 if (!existsSync(commandsFile)) {
   writeFileSync(commandsFile, '', { mode: 0o600 });
   try { chmodSync(commandsFile, 0o600); } catch { /* Windows */ }
@@ -151,6 +179,9 @@ if (!existsSync(commandsFile)) {
 // says so out loud (HAR-501) and gives the compacted agent the meeting back (HAR-556).
 const sessionId = process.env.CLAUDE_CODE_SESSION_ID;
 if (sessionId) {
+  try { noteSession(); } catch { /* the home folder is read-only (a sandbox): only the compaction notice is lost */ }
+}
+function noteSession() {
   const stateFile = join(homedir(), '.harvest', 'bridges', `${sessionId}.json`);
   mkdirSync(join(homedir(), '.harvest', 'bridges'), { recursive: true });
   // note-runner.mjs wrote which agent of the session starts this bridge (a fork shares the main session's id).
@@ -162,14 +193,36 @@ if (sessionId) {
   // Only our own file: a bridge started right after this one (rejoin) has already replaced it.
   process.on('exit', () => { try { if (JSON.parse(readFileSync(stateFile, 'utf8')).pid === process.pid) rmSync(stateFile); } catch { /* gone */ } });
 }
-
-async function finish(reason) {
+const LEAVE_TRIES = 3;
+const LEAVE_TIMEOUT_MS = 60_000; // the gateway answers after the bot's last line and the recording's end
+const LEAVE_RETRY_MS = Number(process.env.HARVEST_LEAVE_RETRY_MS) || 1000;
+const JOIN_ANSWER_WAIT_MS = 15_000;
+const NOT_LEFT = 'Harvest did not confirm the leave, so the bot may still be in the meeting. Remove it in the meeting, or start the bridge for the same link again and send {"command":"leave"}.';
+let creating; // the join request while it is open: the bot it creates has to leave too
+/** True when no bot of ours is left in the meeting. */
+async function leaveMeeting() {
+  if (creating && !botId) {
+    const answered = await Promise.race([creating.then(() => true, () => true), new Promise((r) => setTimeout(r, JOIN_ANSWER_WAIT_MS, false))]);
+    if (!answered) return false;
+  }
+  if (!botId) return true;
+  for (let i = 1; i <= LEAVE_TRIES; i += 1) {
+    const { status, json } = await rest('DELETE', `/bots/${botId}`, undefined, LEAVE_TIMEOUT_MS).catch(() => ({ status: 0 }));
+    // 409 without a session: the gateway has no such call any more; with one, stopping the bot failed.
+    if (status >= 200 && status < 300 && json.status !== 'not_owned') return true;
+    if (status === 404 || (status === 409 && !json.session)) return true;
+    if (i < LEAVE_TRIES) await new Promise((r) => setTimeout(r, LEAVE_RETRY_MS * i));
+  }
+  return false;
+}
+async function finish(reason, exitCode = 0) {
   if (ended) return;
   ended = true;
-  try { if (botId) await rest('DELETE', `/bots/${botId}`); } catch { /* best effort */ }
-  emit({ event: 'call.ended', reason });
+  const left = await leaveMeeting();
+  if (!left) console.error(NOT_LEFT);
+  emit({ event: 'call.ended', reason, ...(left ? {} : { bot_left: false, guidance: NOT_LEFT }) });
   try { ws?.close(); } catch { /* closed */ }
-  setTimeout(() => process.exit(0), 300);
+  setTimeout(() => process.exit(exitCode), 300);
 }
 /**
  * The bridge cannot go on, the call can: the bot stays, and a new bridge on the same link takes it over. Only
@@ -182,8 +235,18 @@ function giveUp(reason) {
     guidance: 'The bridge stopped, the bot is still in the meeting. Start the bridge for the same link again to take it over, or send {"command":"leave"} there to end the call.' });
   setTimeout(() => process.exit(1), 300);
 }
-process.on('SIGINT', () => void finish('interrupted'));
-process.on('SIGTERM', () => void finish('terminated'));
+// SIGHUP: the terminal closed. SIGBREAK: Ctrl-Break on Windows.
+for (const [signal, reason] of [['SIGINT', 'interrupted'], ['SIGTERM', 'terminated'], ['SIGHUP', 'terminal_closed'], ['SIGBREAK', 'interrupted']]) {
+  process.on(signal, () => void finish(reason));
+}
+// A bug here ends the bridge, not the call.
+const crashed = (error) => {
+  console.error(`harvest-bridge failed: ${String(error?.stack ?? error).replaceAll(key, '***')}`);
+  if (botId) giveUp('bridge_error');
+  else void finish('bridge_error', 1);
+};
+process.on('uncaughtException', crashed);
+process.on('unhandledRejection', crashed);
 
 // 1. Create the bot with the AgentCall-style options.
 const body = { meet_url: meetingUrl };
@@ -213,7 +276,8 @@ const timeouts = {};
 if (flag('max-duration')) timeouts.max_duration_s = Math.round(Number(flag('max-duration')) * 60);
 if (flag('alone-timeout')) timeouts.everyone_left_s = Number(flag('alone-timeout'));
 if (Object.keys(timeouts).length) body.timeouts = timeouts;
-const created = await rest('POST', '/bots', body);
+creating = rest('POST', '/bots', body);
+const created = await creating;
 if (created.status >= 400 || created.json.status === 'failed' || created.json.status === 'rejected') {
   emit({ event: 'call.error', http: created.status, ...created.json });
   process.exit(1);
