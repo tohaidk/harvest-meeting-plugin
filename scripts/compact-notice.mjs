@@ -43,8 +43,8 @@ function context(state) {
 ${state.agent_id ? `You are the meeting fork. ${FORK_RULES}` : 'If you handed this call to a meeting fork, or are a subagent that does not run it, leave the call alone and ignore the rest. ' + HAND_OVER}
 The bridge is still running (pid ${state.pid}) and the bot is still in the call. Do not join again and do not start another bridge.
 - Events file: ${state.events}
-- Commands file: ${state.commands} (append one JSON line, e.g. {"command":"tts.speak","text":"..."})
-- Your Monitor on the events file normally survives compaction. Only if no Monitor watches it any more, re-arm it (timeout_ms 1800000):
+- Commands file: ${state.commands} (use the send tool, or append a line: {"command":"tts.speak","text":"..."})
+- Your Monitor normally survives compaction. Only if none watches the events file, re-arm it (timeout_ms 1800000):
   ${monitor}
 - If the last thing said to you is still unanswered, answer it now; otherwise keep listening.
 
