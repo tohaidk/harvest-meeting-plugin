@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "call": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/send-tool.mjs"] }
+  }
+}

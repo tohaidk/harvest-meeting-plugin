@@ -193,7 +193,11 @@ tell the user to admit the bot from the lobby.
   Reply with `{"command":"inject.natural","request_id":"…","revision":N,"text":"…"}`; send
   `"final":false` first for a status update if it takes a while.
 
-## Talk (append one JSON line to the commands file)
+## Talk
+
+Speak with the plugin's `send` tool (`mcp__plugin_harvest-meeting_call__send`; load it with ToolSearch before the call if it
+is not listed): `{"command":"tts.speak","text":"Checking the deploy."}`. It takes every command below and starts no shell,
+which can take seconds. When it says `Not sent`, or your host has no such tool, append one JSON line to the commands file:
 
 ```bash
 echo '{"command":"tts.speak","text":"Hi, I am here."}' >> "$COMMANDS"
@@ -202,6 +206,10 @@ echo '{"command":"raise-hand"}' >> "$COMMANDS"
 echo '{"command":"screenshare.start","url":"https://example.com/slides"}' >> "$COMMANDS"
 echo '{"command":"leave"}' >> "$COMMANDS"
 ```
+
+The ack is a tool call of its own, first in your reply; the lookup or the job goes in a later call of the same reply. In one
+command the room waits until you have written both. When you post something in the chat, say so at the same time and do not
+wait for the `command.ack`: if it failed you get `command.error`, and then you say that.
 
 Always append with `>>`, one whole JSON object per line, as UTF-8 (PowerShell: `Add-Content -Encoding utf8`). A line that
 cannot be read gives `command.error` with `reason` `invalid_json`, `invalid_encoding` or `invalid_command` and did nothing:
