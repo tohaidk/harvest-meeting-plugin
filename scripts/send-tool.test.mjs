@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,12 +12,14 @@ import { fakeGateway, startBridge, until } from './fake-gateway.mjs';
 const SERVER = fileURLToPath(new URL('./send-tool.mjs', import.meta.url));
 const NO_PID = 2 ** 31 - 2;
 
-function server({ pid = process.pid, commands } = {}) {
+function server({ pid = process.pid, commands, beatAgoMs = 0 } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'harvest-send-'));
   const file = commands ?? join(home, 'meeting-commands.jsonl');
   mkdirSync(join(home, '.harvest', 'bridges'), { recursive: true });
   if (!commands) writeFileSync(file, '');
-  writeFileSync(join(home, '.harvest', 'bridges', 's1.json'), JSON.stringify({ session_id: 's1', pid, commands: file }));
+  const state = join(home, '.harvest', 'bridges', 's1.json'), beat = new Date(Date.now() - beatAgoMs);
+  writeFileSync(state, JSON.stringify({ session_id: 's1', pid, commands: file }));
+  utimesSync(state, beat, beat);
   const start = (session) => {
     const child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CODE_SESSION_ID: session }, stdio: ['pipe', 'pipe', 'inherit'] });
     const waiting = new Map();
@@ -49,8 +51,9 @@ test('a command is appended whole, quotes, newlines and job included', async () 
   } finally { s.stop(); }
 });
 
-test('nothing is written without a command, for another session, or when the bridge has ended', async () => {
-  for (const [call, session, args] of [[server(), 's1', { text: 'Hi' }], [server(), 's2', { command: 'speak', text: 'Hi' }], [server({ pid: NO_PID }), 's1', { command: 'speak', text: 'Hi' }]]) {
+test('nothing is written without a command, for another session, when the bridge has ended or its pid is another process now', async () => {
+  for (const [call, session, args] of [[server(), 's1', { text: 'Hi' }], [server(), 's2', { command: 'speak', text: 'Hi' }], [server({ pid: NO_PID }), 's1', { command: 'speak', text: 'Hi' }],
+    [server({ beatAgoMs: 121_000 }), 's1', { command: 'speak', text: 'Hi' }]]) {
     const s = call.start(session);
     try {
       const { result } = await s.ask('tools/call', { name: 'send', arguments: args });

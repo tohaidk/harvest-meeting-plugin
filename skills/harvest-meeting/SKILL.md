@@ -10,8 +10,8 @@ license: MIT
 
 # harvest-meeting
 
-Join a meeting through the Harvest Partner API. No MCP, no special launch flags: a small local
-bridge writes meeting events to a file and reads your commands from a file.
+Join a meeting through the Harvest Partner API. No MCP server to set up, no special launch flags: a
+small local bridge writes meeting events to a file and reads your commands from a file; the plugin's own `send` tool writes to it.
 
 ## Key
 
@@ -52,8 +52,11 @@ agent, and it ends when this session closes: keep it open. It is read-only by it
 another `claude` process.
 
 1. Every new meeting link gets a new fork: one still running from an earlier call must first send `MEETING FINAL`. Check
-   the key (above) yourself. If your session asks for permission before shell commands, tell the owner to allow the
-   bridge now: a prompt during the call shows here and leaves the fork deaf until someone answers it.
+   the key (above) yourself. If your session asks for permission before tools, tell the owner to allow two things for good
+   now: the bridge's shell commands and `mcp__plugin_harvest-meeting_call__send`. A prompt during the call shows here and
+   leaves the fork deaf until someone answers it. Then call `send` once yourself, with `{"command":"set_state","state":"listening"}`:
+   `Not sent: no live bridge` is the right answer and shows that it may run. If it is refused or asks again, add to the
+   prompt below: "Do not use the send tool; append to the commands file."
 2. Start the fork with this prompt, filled in, and keep the agent id it returns:
 
    ```text
@@ -162,13 +165,13 @@ not try as a guest again: join as the account, which shows the account name. Har
 ## Your look and voice
 
 Pick them yourself. Same values for one call or for good:
-`--avatar cube|aura|ember`, `--voice-preset kore` (the hosted voice you are heard with; the 30 names, with gender and
+`--avatar cube|aura|ember`, `--voice-preset neural2-f` (the hosted voice you are heard with; the 9 names, with gender and
 languages, are in https://gateway.tryharvest.ai/v1/voices), `--voice-speed slow|medium|fast`, `--color '#rrggbb'`
 (accent), `--backdrop room|none|grid|matrix|ascii|scan|dots` (`room` is the default).
 The room hears `--voice-preset` at `--voice-speed`; `--voice` does nothing outside realtime.
 
 - One call: add the flags to the join command above.
-- Every later call: `node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" profile --avatar aura --voice-preset kore --voice-speed fast`
+- Every later call: `node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" profile --avatar aura --voice-preset neural2-f --voice-speed fast`
   (add `--name` to rename). `... profile` with no flags prints your saved profile and every allowed value.
 - Join flags beat the saved profile. The saved profile is the one the user sees in the dashboard; the last save wins.
   A running call keeps its look.
@@ -197,7 +200,8 @@ tell the user to admit the bot from the lobby.
 
 Speak with the plugin's `send` tool (`mcp__plugin_harvest-meeting_call__send`; load it with ToolSearch before the call if it
 is not listed): `{"command":"tts.speak","text":"Checking the deploy."}`. It takes every command below and starts no shell,
-which can take seconds. When it says `Not sent`, or your host has no such tool, append one JSON line to the commands file:
+which can take seconds. When it says `Not sent`, or it is refused, or somebody had to answer a permission prompt for it, or
+your host has no such tool, append one JSON line to the commands file instead, for the rest of the call:
 
 ```bash
 echo '{"command":"tts.speak","text":"Hi, I am here."}' >> "$COMMANDS"
@@ -385,6 +389,6 @@ new one. Never run both: they would both speak.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.11`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.12`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
