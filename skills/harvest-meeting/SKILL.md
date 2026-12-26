@@ -52,11 +52,13 @@ agent, and it ends when this session closes: keep it open. It is read-only by it
 another `claude` process.
 
 1. Every new meeting link gets a new fork: one still running from an earlier call must first send `MEETING FINAL`. Check
-   the key (above) yourself. If your session asks for permission before tools, tell the owner to allow two things for good
-   now: the bridge's shell commands and `mcp__plugin_harvest-meeting_call__send`. A prompt during the call shows here and
-   leaves the fork deaf until someone answers it. Then call `send` once yourself, with `{"command":"set_state","state":"listening"}`:
-   `Not sent: no live bridge` is the right answer and shows that it may run. If it is refused or asks again, add to the
-   prompt below: "Do not use the send tool; append to the commands file."
+   the key (above) yourself. If your session asks for permission before tools, two things must be allowed for good now: the
+   bridge's shell commands and `mcp__plugin_harvest-meeting_call__send`. A prompt during the call shows here and leaves the
+   fork deaf until someone answers it. For `send`, first tell the owner: "Claude Code may ask about the send tool now. Pick
+   'don't ask again'; a one-time Yes makes it ask again in the middle of the call." Then call it once yourself, with
+   `{"command":"set_state","state":"listening"}`: `Not sent: no live bridge` is the right answer. You cannot see which Yes
+   was picked. If the owner says it was a one-time Yes, or the call is refused, add to the prompt below: "Do not use the
+   send tool; append to the commands file."
 2. Start the fork with this prompt, filled in, and keep the agent id it returns:
 
    ```text
@@ -200,8 +202,7 @@ tell the user to admit the bot from the lobby.
 
 Speak with the plugin's `send` tool (`mcp__plugin_harvest-meeting_call__send`; load it with ToolSearch before the call if it
 is not listed): `{"command":"tts.speak","text":"Checking the deploy."}`. It takes every command below and starts no shell,
-which can take seconds. When it says `Not sent`, or it is refused, or somebody had to answer a permission prompt for it, or
-your host has no such tool, append one JSON line to the commands file instead, for the rest of the call:
+which can take seconds. When it says `Not sent`, or it is refused, or your host has no such tool, append one JSON line to the commands file instead, for the rest of the call:
 
 ```bash
 echo '{"command":"tts.speak","text":"Hi, I am here."}' >> "$COMMANDS"
