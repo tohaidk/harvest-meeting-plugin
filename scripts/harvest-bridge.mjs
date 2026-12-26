@@ -668,7 +668,7 @@ const SUPERSEDED_RULE = 'Rejected as superseded: answer its question together wi
 const speakGuidance = (r) => r.reason === 'superseded' ? SUPERSEDED_RULE
   : r.status === 'failed' || r.reason === 'stale' ? `Not played. ${NOT_HEARD_RULE}` : undefined;
 const flushUserMessage = () => {
-  if (!pending.length) return;
+  if (pending.every((p) => p.stop_only)) { pending = []; return; } // nothing, or only "Stop.": no turn to answer
   // The rule rides in the envelope (Vadym's idea, 2026-11-17): an LLM client reads files and thinks
   // before it answers, and the person hears silence. A short spoken ack first, then the work, but only when there
   // is work: an answer it can give at once needs no ack (SKILL.md "Ack first, then work", NY call 2026-12-21).
@@ -757,7 +757,7 @@ const onMessage = (m) => {
   }
   if (type === 'transcript.final' && !data.is_self) {
     // One user.message per turn: the window clears this timer; without one, finals closer than the wait are one message.
-    pending.push({ seq: data.seq, speaker: data.speaker, text: data.text });
+    pending.push({ seq: data.seq, speaker: data.speaker, text: data.text, stop_only: data.stop_only });
     clearTimeout(mergeTimer);
     mergeTimer = setTimeout(turnTimeout, turnWaitMs);
   }
