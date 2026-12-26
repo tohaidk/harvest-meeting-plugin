@@ -332,7 +332,7 @@ Learned from real calls. These rules win over anything longer in this file.
   more.
 - **A dropped reply.** After `speak.deferred`, or a speak that failed or was rejected as `floor_timeout` or
   `stale`: nobody heard that reply. Say it again only when you are addressed again («Клод, ответь»), at most
-  once, shorter and together with anything new; otherwise drop it. Never resend a line after "stop" / «хватит».
+  once, shorter and together with anything new; otherwise drop it. Told only to stop: stay silent, never resend.
   A line someone interrupted was partly heard: answer what they said next.
 - **Group calls: raise your hand** (once) when you have something worth adding while others talk; speak when
   invited, then lower it (`{"command":"lower-hand"}`). A direct question needs no hand.
@@ -390,6 +390,6 @@ new one. Never run both: they would both speak.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.12`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.13`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
