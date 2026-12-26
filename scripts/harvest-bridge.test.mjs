@@ -776,6 +776,28 @@ test('no snapshot (an older gateway): the first live join still greets; the bot\
   }
 });
 
+test('a reply dropped because the person said stop: the event says stay silent, not answer now; "Never mind." still reaches the agent', async () => {
+  const guidance = 'Not played: the person told you to stop. Drop this reply and stay silent.';
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type === 'speak') send({ type: 'result', id: cmd.id, command: cmd.type, status: 'rejected', reason: 'superseded_by_stop', guidance });
+  });
+  const b = bridge(g.api);
+  const heard = (line) => {
+    g.seen.send({ type: 'transcript.final', is_self: false, ...line });
+    g.seen.send({ type: 'transcript.window', reason: 'pause', lines: [line] });
+  };
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'It is on Friday.' }) + '\n');
+    heard({ seq: 1, speaker: 'Anton', text: 'Stop.', stop_only: true });
+    await wait(() => b.events().some((e) => e.event === 'command.error'));
+    assert.equal(b.events().find((e) => e.event === 'command.error').guidance, guidance);
+    heard({ seq: 2, speaker: 'Anton', text: 'Never mind.' });
+    await wait(() => b.events().some((e) => e.event === 'user.message'));
+    assert.deepEqual(b.events().filter((e) => e.event === 'user.message').map((e) => e.text), ['Never mind.']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
 test('speak results carry the not-heard guidance: superseded = answer both now; stale = resend only when addressed again', async () => {
   const g = await gateway(joined, (cmd, send) => {
     if (cmd.type !== 'speak') return;
