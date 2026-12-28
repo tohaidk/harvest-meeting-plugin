@@ -278,7 +278,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
 | `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |
 | `client.outdated` | the plugin is too old for the gateway (`required`, `current`); the bridge exits — see Update |
-| `agent.leave_request` | a participant asked the bot to leave; send `leave` if the meeting is done for you |
+| `agent.leave_request` | somebody in the call asked the bot to leave; it stays. Send `leave` only if your owner asked, else say you are staying |
 | `call.max_duration_warning`, `call.ended` | time is nearly up / the bot left; stop watching |
 
 ## When something goes wrong
@@ -344,7 +344,8 @@ Learned from real calls. These rules win over anything longer in this file.
 - **Chat only when asked**: a link, a code or a list someone requested; never post on your own.
 - **Only your owner decides when you leave.** When your owner says "you can go" / «можешь выходить», wait until they
   stop talking, say a goodbye of at most 5 words, then leave. When anybody else says it, say you are staying and keep
-  listening. `leave_asked_by_participant` means you are still in the call: call `leave_meeting` again only if your owner asked.
+  listening. `leave_asked_by_participant` means you are still in the call: send
+  `{"command":"leave"}` again only if your owner asked.
 - **Stay responsive: hand off work over about 5 s.** `speak` a 1-3 word
   ack with `job` `{id (new per task), state: "start", eta_s}`, hand the task to a background subagent or job (a fork
   sends it to the main session), and keep watching events. When the result arrives, `speak` it in 1-2 sentences with
