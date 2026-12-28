@@ -411,7 +411,7 @@ test('look and voice: flags go on the join; `profile` saves them with PATCH /v1/
     { env: { ...process.env, HARVEST_API_KEY: 'k' }, stdio: 'ignore', cwd: mkdtempSync(join(tmpdir(), 'harvest-look-')) }).once('exit', r));
   try {
     assert.equal(await run(['https://meet.google.com/abc-defg-hij', ...look]), 1);
-    assert.deepEqual(seen.at(-1), ['POST', '/v1/bots', { meet_url: 'https://meet.google.com/abc-defg-hij', ...fields }]);
+    assert.deepEqual(seen.at(-1), ['POST', '/v1/bots', { meet_url: 'https://meet.google.com/abc-defg-hij', leave_policy: 'agent_decides', ...fields }]);
     assert.equal(await run(['profile', '--name', 'Ember', ...look]), 0);
     assert.deepEqual(seen.at(-1), ['PATCH', '/v1/profile', { ...fields, display_name: 'Ember' }]);
     assert.equal(await run(['profile']), 0);

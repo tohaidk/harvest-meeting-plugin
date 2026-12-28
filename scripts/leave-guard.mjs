@@ -38,7 +38,10 @@ async function guard({ api, headers, meeting, owner, pid, checkMs, graceMs, retr
   const ask = async (method, path) => {
     try {
       const res = await fetch(api + path, { method, headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-      return { answered: res.status !== 429 && res.status < 500, json: await res.json().catch(() => ({})) };
+      const json = await res.json().catch(() => ({}));
+      // Refused once because somebody in the call had just asked for it: the next one leaves.
+      const refused = json.reason === 'leave_asked_by_participant';
+      return { answered: res.status !== 429 && res.status < 500 && !refused, json };
     } catch { return { answered: false, json: {} }; }
   };
   /** The bridge died before it knew its bot. The list has a bot once it is in, so this is asked again and again. */

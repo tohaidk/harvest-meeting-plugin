@@ -1,7 +1,7 @@
 // However the bridge ends, the bot must not stay in the meeting alone.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -79,6 +79,50 @@ test('a call the gateway no longer has counts as left; one it could not stop doe
       assert.equal(b.of('call.ended')[0].bot_left, left);
     } finally { b.child.kill(); g.close(); }
   }
+});
+
+const ASKED = [409, { status: 'rejected', reason: 'leave_asked_by_participant', asked: 'Harvest, leave.', asked_by: 'Vadym', message: 'call leave_meeting again' }];
+const refusingOnce = () => {
+  let leaves = 0;
+  return (req) => (req.method === 'DELETE' && ++leaves === 1 ? ASKED : joined(req));
+};
+const leavesSent = (g) => g.seen.http.filter((line) => line === LEFT).length;
+
+test('a leave refused because somebody in the call asked for it: the bridge stays and tells the agent; the next one leaves', async () => {
+  const bodies = [];
+  const refuse = refusingOnce();
+  const g = await fakeGateway({ onHttp: (req, sent) => { if (req.method === 'POST') bodies.push(sent); return refuse(req); } });
+  const b = startBridge(g.api);
+  try {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    assert.equal(bodies[0].leave_policy, 'agent_decides');
+    appendFileSync(b.cmd, '{"command":"leave","id":"l1"}\n');
+    assert.ok(await until(() => b.of('command.error').length === 1));
+    const [told] = b.of('command.error');
+    assert.deepEqual([told.command, told.id, told.reason, told.asked, told.asked_by], ['leave', 'l1', 'leave_asked_by_participant', 'Harvest, leave.', 'Vadym']);
+    assert.match(told.guidance, /still in the call\. Vadym .*"command":"leave"/);
+    await sleep(300);
+    assert.equal(b.child.exitCode, null);
+    assert.equal(b.of('call.ended').length, 0);
+    assert.equal(leavesSent(g), 1);
+    appendFileSync(b.cmd, '{"command":"leave","id":"l2"}\n');
+    assert.equal(await b.exited, 0);
+    assert.equal(leavesSent(g), 2);
+    assert.deepEqual(b.of('call.ended').map((e) => [e.reason, e.bot_left]), [['left', undefined]]);
+  } finally { b.child.kill(); g.close(); }
+});
+
+test('Ctrl-C is no decision to hold back: a refused leave is sent again', async () => {
+  const { dir, go } = scene();
+  const g = await fakeGateway({ onHttp: refusingOnce() });
+  const b = startBridge(g.api, { dir, env: { HARVEST_LEAVE_RETRY_MS: '20' }, nodeArgs: signalOn(dir, go, "process.emit('SIGINT', 'SIGINT');") });
+  try {
+    assert.ok(await until(() => b.of('call.bot_ready').length === 1));
+    writeFileSync(go, '');
+    assert.equal(await b.exited, 0);
+    assert.equal(leavesSent(g), 2);
+    assert.equal(b.of('call.ended')[0].bot_left, undefined);
+  } finally { b.child.kill(); g.close(); }
 });
 
 test('a bug in the bridge: the bot stays for a new bridge, exit 1, the key is not printed', async () => {
