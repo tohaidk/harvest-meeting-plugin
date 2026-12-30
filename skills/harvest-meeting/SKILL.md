@@ -155,7 +155,8 @@ see below), `--voice-strategy direct|realtime`, `--context`,
 `--trigger-words a,b`, `--language en|ru|…`, `--webpage-url URL` (page as the bot camera),
 `--screenshare-url URL`, `--webhook-url URL` (events for this bot only; the signing
 secret is written once to `<commands>.webhook-secret` — do not print it),
-`--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
+`--transcript FILE` (only when the owner wants the whole conversation as text: people, you and the chat, one line each, times in UTC;
+on Discord without your own spoken lines), `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
 instead of the server's `transcript.window`; slower, not needed),
 `--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). `--language` takes an ISO-639-1 code. If the call is not English-only, pass `--languages fa,en`: every language it may use, most likely first.
 

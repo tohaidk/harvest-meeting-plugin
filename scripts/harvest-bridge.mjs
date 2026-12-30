@@ -28,6 +28,7 @@
 //                             timer is only the fallback for a server that sends no windows, default 1.25)
 //   --output / --events FILE  events file (JSON lines); events are also printed to stdout
 //   --commands FILE           commands file (JSON lines); stdin lines work too
+//   --transcript FILE         also write the conversation as readable text: time (UTC), name, words, chat (off by default)
 //   --api URL                 default https://gateway.tryharvest.ai/v1
 //
 // Events have an "event" field: call.created, call.bot_waiting_room, call.bot_ready, transcript.final,
@@ -98,6 +99,7 @@ const CLIENT = `harvest-meeting/${JSON.parse(readFileSync(new URL('../.claude-pl
 const api = validateApiOrigin(flag('api', process.env.HARVEST_API_URL || 'https://gateway.tryharvest.ai/v1'));
 const eventsFile = resolve(flag('output', flag('events', 'meeting-events.jsonl')));
 const commandsFile = resolve(flag('commands', 'meeting-commands.jsonl'));
+const transcriptFile = flag('transcript') && resolve(flag('transcript'));
 const vadTimeoutMs = Math.round(Number(flag('vad-timeout', '1.25')) * 1000);
 // HAR-594: the fixed 1.25 s merge was ~1/3 of the think stage (user.message 1.25 s after every final). The server's
 // window already ends the turn on its own pause (600 ms) and holds while VAD still hears speech. So it is the default;
@@ -141,7 +143,28 @@ function writeEvents() {
     unwrittenTimer = setTimeout(writeEvents, EVENTS_RETRY_MS);
   }
 }
+/** One line per remark. The words come from the room, so a line break in them must not start a line of its own. */
+function writeTranscript(who, text, at) {
+  if (!transcriptFile || !text) return;
+  try {
+    const time = new Date(Number.isFinite(at) ? at : Date.now()).toISOString().slice(0, 19).replace('T', ' ');
+    appendFileSync(transcriptFile, `${time}  ${`${who}: ${text}`.replace(/\s+/g, ' ').trim()}\n`, { mode: 0o600 });
+  } catch (error) {
+    if (!writeTranscript.failed) console.error(`Cannot write the transcript ${transcriptFile} (${error.code ?? error.message}); lines are missing in it.`);
+    writeTranscript.failed = true;
+  }
+}
+const botName = flag('name', 'Harvest');
+function noteConversation(e) {
+  if (e.event === 'transcript.final' && !e.is_self) writeTranscript(e.speaker || 'Unknown', e.text, e.tsSttFinal);
+  // Every sentence the room hears from the bot, Harvest's own lines too; an is_self final is only its echo.
+  else if (e.event === 'voice.text') writeTranscript(botName, e.text, e.ts);
+  else if (e.event === 'chat.received') writeTranscript(`${e.sender_name || 'Unknown'} (chat)`, e.text);
+  // A cut line: the speak's own result, or meeting.speech_terminal when that came before the end. job.result repeats it.
+  else if (e.event !== 'job.result' && (e.interruption || e.result?.interruption)) writeTranscript(botName, '(cut off)');
+}
 const emit = (event) => {
+  noteConversation(event);
   const line = JSON.stringify({ ts: new Date().toISOString(), ...event });
   unwritten += line + '\n';
   writeEvents();
@@ -217,10 +240,11 @@ if (profileMode) {
 
 // Before the join: a path that cannot be written must not leave a bot in the meeting that nobody hears.
 try {
-  for (const file of [eventsFile, commandsFile]) mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(eventsFile, '', { mode: 0o600 });
+  const outputs = [eventsFile, ...(transcriptFile ? [transcriptFile] : [])];
+  for (const file of [...outputs, commandsFile]) mkdirSync(dirname(file), { recursive: true });
+  for (const file of outputs) appendFileSync(file, '', { mode: 0o600 });
 } catch (error) {
-  console.error(`Cannot write ${error.path ?? eventsFile} (${error.code}). Give --output and --commands paths you can write.`);
+  console.error(`Cannot write ${error.path ?? eventsFile} (${error.code}). Give --output, --commands and --transcript paths you can write.`);
   process.exit(2);
 }
 if (!existsSync(commandsFile)) {
@@ -738,7 +762,8 @@ const onMessage = (m) => {
     return;
   }
   if (type === 'result') {
-    commandAnswered(data);
+    const sent = commandAnswered(data);
+    if (CHAT.has(sent?.type) && data.status !== 'failed' && data.status !== 'rejected') writeTranscript(`${botName} (chat)`, sent.text ?? sent.message);
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
     emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
     if (SPEAK.has(data.command)) speakResult(data);
@@ -854,6 +879,7 @@ openStream();
 // 4. Commands: from the commands file and from stdin, one JSON object per line.
 // The server takes at most 280 characters per speak; longer text is split at sentence ends.
 const SPEAK = new Set(['speak', 'tts.speak']);
+const CHAT = new Set(['chat', 'send_chat', 'meeting.send_chat']);
 const MAX_SPEAK = 270;
 function speakChunks(text) {
   const out = [];
@@ -893,7 +919,7 @@ function sendCmd(cmd) {
 }
 function commandAnswered({ id, command }) {
   const i = unanswered.findIndex((cmd) => (id == null ? cmd.type === command : cmd.id === id));
-  if (i >= 0) unanswered.splice(i, 1);
+  return i >= 0 ? unanswered.splice(i, 1)[0] : undefined;
 }
 function speakLine(cmd) {
   heldShort = null;

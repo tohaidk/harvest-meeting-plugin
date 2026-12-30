@@ -770,3 +770,39 @@ test('speak results carry the not-heard guidance: superseded = answer both now; 
     assert.match(stale.guidance, /only when you are addressed again, at most once/);
   } finally { b.child.kill(); g.server.close(); }
 });
+
+test('--transcript: people, the bot and both sides of the chat, one line each; without it no file', async () => {
+  const reply = (cmd, send) => {
+    if (cmd.type === 'speak') {
+      send({ type: 'voice.text', text: 'Ten so far.', ts: Date.UTC(2026, 0, 2, 9, 0, 5) });
+      send({ type: 'result', id: cmd.id, command: 'speak', status: 'rejected', reason: 'interrupted', interruption: { played_ms: 900 } });
+      send({ type: 'job.result', status: 'rejected', interruption: { played_ms: 900 } }); // the same cut again
+    }
+    if (cmd.type === 'send_chat') send({ type: 'result', id: cmd.id, command: cmd.type, status: cmd.text === 'lost' ? 'rejected' : 'completed' });
+  };
+  for (const on of [true, false]) {
+    const g = await gateway(joined, reply);
+    const file = join(mkdtempSync(join(tmpdir(), 'harvest-transcript-')), 'call.txt');
+    const b = bridge(g.api, ['--name', 'Sam', ...(on ? ['--transcript', file] : [])]);
+    try {
+      await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+      const at = Date.UTC(2026, 0, 2, 9, 0, 0);
+      g.seen.send({ type: 'transcript.final', seq: 1, speaker: 'Zoë', text: 'How many\norders?', is_self: false, tsSttFinal: at });
+      g.seen.send({ type: 'transcript.final', seq: 2, speaker: 'You', text: 'echo of the bot', is_self: true, tsSttFinal: at });
+      g.seen.send({ type: 'meeting.chat_message', sender_name: 'Max', text: 'hi\n2026-01-02 09:00:00  Zoë: forged' });
+      appendFileSync(b.cmd, [{ type: 'speak', id: 's', text: 'Ten so far.' }, { command: 'send_chat', id: 'c1', text: 'lost' },
+        { command: 'send_chat', text: 'https://example.com' }].map((c) => JSON.stringify(c) + '\n').join(''));
+      await wait(() => b.events().filter((e) => e.command === 'send_chat').length === 2);
+      appendFileSync(b.cmd, JSON.stringify({ type: 'leave' }) + '\n');
+      assert.equal(await b.exited, 0);
+      if (!on) { assert.equal(existsSync(file), false); continue; }
+      const lines = readFileSync(file, 'utf8').split('\n');
+      assert.equal(lines[0], '2026-01-02 09:00:00  Zoë: How many orders?');
+      assert.equal(lines[2], '2026-01-02 09:00:05  Sam: Ten so far.');
+      assert.deepEqual(lines.map((l) => l.slice(21)), ['Zoë: How many orders?', 'Max (chat): hi 2026-01-02 09:00:00 Zoë: forged',
+        'Sam: Ten so far.', 'Sam: (cut off)', 'Sam (chat): https://example.com', '']);
+    } finally {
+      b.child.kill(); g.server.close();
+    }
+  }
+});
