@@ -4,7 +4,7 @@
 //   node harvest-bridge.mjs <meeting-url> [options]
 //
 // Options (AgentCall-compatible names):
-//   --name NAME               name the bot shows and says
+//   --name NAME               name the bot shows and says (--bot-name works too)
 //   --voice VOICE             realtime only: marin | meridian | stone | gleam (otherwise use --voice-preset)
 //   --avatar A                cube | aura | ember (look and voice are for this call; `harvest-bridge.mjs profile` lists all values)
 //   --voice-preset V          one of the 9 in GET /v1/voices, e.g. neural2-f
@@ -75,6 +75,16 @@ const flag = (name, fallback) => {
 const optionValue = (i) => /^--/.test(args[i - 1] ?? '') && args[i - 1] !== '--turn-window';
 const meetingUrl = args.find((a, i) => /^https:\/\//.test(a) && !optionValue(i));
 const profileMode = args[0] === 'profile';
+const OPTIONS = new Set(['name', 'bot-name', 'voice', 'avatar', 'voice-preset', 'voice-speed', 'color', 'backdrop', 'voice-strategy', 'context',
+  'trigger-words', 'language', 'languages', 'webpage-url', 'screenshare-url', 'webhook-url', 'join-as', 'max-duration', 'alone-timeout', 'vad-timeout',
+  'window-pause-ms', 'turn-window', 'output', 'events', 'commands', 'transcript', 'api']);
+for (let i = 0; i < args.length; i += 1) {
+  if (!args[i].startsWith('--')) continue;
+  const [option, joinedValue] = args[i].slice(2).split('=', 2);
+  if (joinedValue === undefined && OPTIONS.has(option)) { if (option !== 'turn-window') i += 1; continue; } // its value may start with --
+  console.error(`WARNING: option --${option} is ignored: ${OPTIONS.has(option) ? `write "--${option} VALUE", without "="` : 'the bridge does not know it'}.`);
+}
+const givenName = flag('name', flag('bot-name'));
 if (!meetingUrl && !profileMode) {
   console.error('usage: harvest-bridge.mjs <meeting-url> [--name N] [--voice-preset P] [--voice-speed S] [--voice-strategy direct|realtime] [--context T] [--output FILE] ...');
   process.exit(2);
@@ -154,7 +164,7 @@ function writeTranscript(who, text, at) {
     writeTranscript.failed = true;
   }
 }
-const botName = flag('name', 'Harvest');
+const botName = givenName || 'Harvest';
 function noteConversation(e) {
   if (e.event === 'transcript.final' && !e.is_self) writeTranscript(e.speaker || 'Unknown', e.text, e.tsSttFinal);
   // Every sentence the room hears from the bot, Harvest's own lines too; an is_self final is only its echo.
@@ -198,10 +208,11 @@ function quit(code) {
   process.stdin.destroy();
   setTimeout(() => process.exit(code), EXIT_MAX_MS).unref();
 }
-const rest = async (method, path, body, timeoutMs) => {
+const REQUEST_TIMEOUT_MS = Number(process.env.HARVEST_REQUEST_TIMEOUT_MS) || 60_000;
+const rest = async (method, path, body, timeoutMs = REQUEST_TIMEOUT_MS) => {
   const res = await fetch(api + path, {
     method,
-    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    signal: AbortSignal.timeout(timeoutMs),
     headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'X-Harvest-Client': CLIENT },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
@@ -231,10 +242,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LOOK = { avatar: 'avatar_slug', 'voice-preset': 'voice_preset', 'voice-speed': 'voice_speed', color: 'color', backdrop: 'backdrop_slug' };
 const look = Object.fromEntries(Object.entries(LOOK).filter(([f]) => flag(f)).map(([f, field]) => [field, flag(f)]));
 if (profileMode) {
-  if (flag('name')) look.display_name = flag('name');
-  const res = Object.keys(look).length ? await rest('PATCH', '/profile', look) : await rest('GET', '/profile');
+  if (givenName) look.display_name = givenName;
+  const res = Object.keys(look).length ? await tryRest('PATCH', '/profile', look) : await tryRest('GET', '/profile');
   console.log(JSON.stringify(res.json));
-  quit(res.status >= 400 ? 1 : 0);
+  if (res.status === 0) console.error(`Harvest did not answer (${res.json.detail}). Run \`profile\` again to see what is saved.`);
+  quit(res.status === 0 || res.status >= 400 ? 1 : 0);
   throw STOP;
 }
 
@@ -499,7 +511,7 @@ process.on('unhandledRejection', crashed);
 
 // 1. Create the bot with the AgentCall-style options.
 const body = { meet_url: meetingUrl };
-const name = flag('name'); if (name) body.bot_name = name;
+if (givenName) body.bot_name = givenName;
 const voice = flag('voice'); if (voice) body.voice = voice;
 Object.assign(body, look);
 // An ISO-639-1 code fixes transcription and the summary; unset auto-detects per turn, which wrote
@@ -1022,6 +1034,7 @@ function deferOrHold(cmd, rest) {
 const SHARE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.pdf': 'application/pdf' };
 const SHARE_FILES = new Set(['share-image', 'share-video', 'share-slides']);
+const UPLOAD_BYTES_PER_MS = 125; // 1 Mbit/s: a large file on a slow line gets its time on top of the 60 s
 const refused = (r) => r.status >= 400 || r.json.status === 'rejected' || r.json.status === 'failed';
 async function uploadShareFile(path) {
   const contentType = SHARE_TYPES[extname(path).toLowerCase()];
@@ -1029,7 +1042,8 @@ async function uploadShareFile(path) {
   const bytes = readFileSync(path);
   const up = await rest('POST', `/sessions/${botId}/share-upload`, { content_type: contentType, size_bytes: bytes.length });
   if (refused(up)) throw new Error(up.json.reason || up.json.error?.code || `share_upload_http_${up.status}`);
-  const put = await fetch(up.json.upload_url, { method: 'PUT', headers: up.json.headers, body: bytes });
+  const put = await fetch(up.json.upload_url, { method: 'PUT', headers: up.json.headers, body: bytes,
+    signal: AbortSignal.timeout(Math.round(REQUEST_TIMEOUT_MS + bytes.length / UPLOAD_BYTES_PER_MS)) });
   if (!put.ok) throw new Error(`upload_put_http_${put.status}`);
   return up.json.asset_id;
 }
@@ -1044,7 +1058,9 @@ async function shareFiles(cmd, type) {
       : await rest('POST', `/sessions/${botId}/share-file`, { asset_id: ids[0] });
     emit({ ...r.json, event: refused(r) ? 'command.error' : 'command.ack', command: type, id: cmd.id });
   } catch (error) {
-    emit({ event: 'command.error', command: type, id: cmd.id, reason: error.message });
+    emit({ event: 'command.error', command: type, id: cmd.id, ...(error.name === 'TimeoutError'
+      ? { reason: 'request_timeout', guidance: 'Harvest did not answer in time. The file may still appear: check the shared screen before you send it again.' }
+      : { reason: error.message }) });
   }
 }
 

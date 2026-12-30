@@ -150,7 +150,7 @@ EVENTS="$PWD/meeting-events.jsonl"; COMMANDS="$PWD/meeting-commands.jsonl"
 node "${CLAUDE_PLUGIN_ROOT}/scripts/harvest-bridge.mjs" "<meet-url>"   --name "Sam" --language en --context "Weekly sync, pilot budget"   --output "$EVENTS" --commands "$COMMANDS" &        # run in background
 ```
 
-Options: `--name`, `--voice` (realtime only: marin meridian stone gleam; your voice otherwise is `--voice-preset`,
+Options: `--name` (or `--bot-name`), `--voice` (realtime only: marin meridian stone gleam; your voice otherwise is `--voice-preset`,
 see below), `--voice-strategy direct|realtime`, `--context`,
 `--trigger-words a,b`, `--language en|ru|…`, `--webpage-url URL` (page as the bot camera),
 `--screenshare-url URL`, `--webhook-url URL` (events for this bot only; the signing
