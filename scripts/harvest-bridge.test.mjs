@@ -806,3 +806,82 @@ test('--transcript: people, the bot and both sides of the chat, one line each; w
     }
   }
 });
+
+// Runs the bridge to its end; the server answers with onRequest(req, res), or never.
+async function runToEnd(argv, onRequest, env = {}) {
+  const bodies = [];
+  const server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; });
+    req.on('end', () => { bodies.push(raw && JSON.parse(raw)); onRequest?.(req, res); });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const child = spawn(process.execPath, [join(scriptsDir, 'harvest-bridge.mjs'), ...argv, '--api', `http://127.0.0.1:${server.address().port}/v1`],
+    { env: { ...process.env, HARVEST_API_KEY: 'k', ...env }, stdio: ['ignore', 'ignore', 'pipe'], cwd: mkdtempSync(join(tmpdir(), 'harvest-run-')) });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const killer = setTimeout(() => child.kill(), 8000);
+  const code = await new Promise((r) => child.once('close', r));
+  clearTimeout(killer);
+  server.closeAllConnections(); server.close();
+  return { code, stderr, bodies };
+}
+const refuseJoin = (_req, res) => { res.writeHead(409, { 'content-type': 'application/json' }); res.end('{"status":"failed","reason":"synthetic"}'); };
+const MEETING = 'https://meet.google.com/abc-defg-hij';
+
+test('an unknown option is named in a warning and the join goes on; values and known options give none', async () => {
+  const odd = await runToEnd([MEETING, '--template', 'ring', '--verbose', '--bogus', '--language=ru', '--name', 'Sam'], refuseJoin);
+  assert.deepEqual(odd.stderr.match(/^WARNING: option --[a-z-]+/gm), ['template', 'verbose', 'bogus', 'language'].map((o) => `WARNING: option --${o}`));
+  assert.match(odd.stderr, /write "--language VALUE"/);
+  assert.deepEqual(odd.bodies, [{ meet_url: MEETING, bot_name: 'Sam' }]);
+  const documented = [...readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', 'SKILL.md'), 'utf8').split('\nOptions: ')[1].split('\n\n')[0].matchAll(/`(--[a-z-]+)/g)].map((m) => m[1]);
+  assert.ok(documented.length > 10);
+  const fine = await runToEnd([MEETING, '--turn-window', '--context', '--not-an-option',
+    ...documented.filter((o) => o !== '--context').flatMap((o) => [o, { '--language': 'en', '--languages': 'en' }[o] ?? '5'])], refuseJoin);
+  assert.doesNotMatch(fine.stderr, /WARNING/);
+  assert.equal(fine.bodies[0].context, '--not-an-option');
+});
+
+test('--bot-name is the name of the bot; --name wins over it', async () => {
+  assert.equal((await runToEnd([MEETING, '--bot-name', 'Juno'], refuseJoin)).bodies[0].bot_name, 'Juno');
+  assert.equal((await runToEnd([MEETING, '--bot-name', 'Juno', '--name', 'Sam'], refuseJoin)).bodies[0].bot_name, 'Sam');
+  const saved = await runToEnd(['profile', '--bot-name', 'Juno'], (_req, res) => res.end('{}'));
+  assert.deepEqual(saved.bodies, [{ display_name: 'Juno' }]);
+});
+
+test('profile: Harvest does not answer: a clear error and exit 1', async () => {
+  const run = await runToEnd(['profile'], undefined, { HARVEST_REQUEST_TIMEOUT_MS: '300' });
+  assert.equal(run.code, 1);
+  assert.match(run.stderr, /^Harvest did not answer \(TimeoutError\)/);
+});
+
+for (const stuck of ['/share-upload', '/put/', '/share-file']) {
+  test(`share-image: no answer from ${stuck}: command.error request_timeout, the call goes on`, async () => {
+    let api;
+    const server = createServer((req, res) => {
+      req.resume();
+      if (req.url.includes(stuck)) return;
+      const body = req.url.endsWith('/share-upload') ? { asset_id: 'a1', upload_url: `${api}/put/a1`, headers: {} } : joined(req)[1];
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    api = `http://127.0.0.1:${server.address().port}/v1`;
+    const g = await gateway(joined); // its stream only: the requests above go to the server that can hang
+    server.on('upgrade', (...a) => g.server.emit('upgrade', ...a));
+    process.env.HARVEST_REQUEST_TIMEOUT_MS = '300';
+    const b = bridge(api);
+    delete process.env.HARVEST_REQUEST_TIMEOUT_MS;
+    try {
+      await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+      const png = join(mkdtempSync(join(tmpdir(), 'harvest-stuck-')), 'shot.png'); writeFileSync(png, 'png');
+      appendFileSync(b.cmd, JSON.stringify({ type: 'share-image', path: png, id: 'p' }) + '\n');
+      await wait(() => b.events().some((e) => e.id === 'p'));
+      const error = b.events().find((e) => e.id === 'p');
+      assert.deepEqual([error?.event, error?.reason], ['command.error', 'request_timeout']);
+      assert.match(error.guidance, /check the shared screen before you send it again/);
+      assert.equal(b.events().some((e) => e.event === 'call.ended'), false);
+    } finally {
+      b.child.kill(); g.server.close(); server.closeAllConnections(); server.close();
+    }
+  });
+}
