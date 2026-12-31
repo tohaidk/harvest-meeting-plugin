@@ -456,8 +456,27 @@ async function findUnclearBot() {
   if (!isPassing(r.status) && !isRefused(r)) botId = botIdOf(r.json);
   if (botId) noteClaim({ bot_id: botId, operation_id: r.json.operation_id ?? r.json.session?.operation_id });
 }
-/** True when no bot of ours is left in the meeting. */
-async function leaveMeeting() {
+/**
+ * Somebody in the call has just asked for it, so the gateway wants the agent to decide (leave_policy agent_decides). It
+ * says so once per call: the next leave works.
+ */
+const isAskedRefusal = ({ json }) => json?.reason === 'leave_asked_by_participant';
+const deleteBot = () => rest('DELETE', `/bots/${botId}`, undefined, LEAVE_TIMEOUT_MS).catch(() => ({ status: 0 }));
+let leaving = false;
+/** The agent's own `leave`. Refused, the bot and this bridge stay in the call, and the agent hears why. */
+async function leaveByAgent(cmd, type) {
+  if (!botId) { void finish('left'); return; } // still joining: nobody has spoken to the bot yet
+  if (leaving) return;
+  leaving = true;
+  const first = await deleteBot();
+  if (!isAskedRefusal(first)) { void finish('left', 0, first); return; }
+  leaving = false;
+  const { asked, asked_by } = first.json;
+  emit({ event: 'command.error', command: type, id: cmd.id, reason: first.json.reason, asked, asked_by,
+    guidance: `You are still in the call. ${asked_by ?? 'Somebody there'} has just asked you to leave, and that alone does not end it. If that is the person you work for, or that person told you to leave, send {"command":"leave"} again now. If not, say you are staying and keep listening.` });
+}
+/** True when no bot of ours is left in the meeting. `first`: the answer to a leave that is already sent. */
+async function leaveMeeting(first) {
   if (creating && !botId) {
     const answered = await Promise.race([creating.then(() => true, () => true), new Promise((r) => setTimeout(r, JOIN_ANSWER_WAIT_MS, false))]);
     if (!answered) return false;
@@ -465,18 +484,20 @@ async function leaveMeeting() {
   if (!botId && joinUnclear) await findUnclearBot();
   if (!botId) return !joinUnclear; // unclear still: say that the bot may be there
   for (let i = 1; i <= LEAVE_TRIES; i += 1) {
-    const { status, json } = await rest('DELETE', `/bots/${botId}`, undefined, LEAVE_TIMEOUT_MS).catch(() => ({ status: 0 }));
+    const answer = (i === 1 && first) || await deleteBot();
+    const { status, json } = answer;
     // 409 without a session: the gateway has no such call any more; with one, stopping the bot failed.
     if (status >= 200 && status < 300 && json.status !== 'not_owned') return true;
-    if (status === 404 || (status === 409 && !json.session)) return true;
+    if (status === 404 || (status === 409 && !json.session && !isAskedRefusal(answer))) return true;
     if (i < LEAVE_TRIES) await new Promise((r) => setTimeout(r, LEAVE_RETRY_MS * i));
   }
   return false;
 }
-async function finish(reason, exitCode = 0) {
+async function finish(reason, exitCode = 0, firstLeave) {
   if (ended) return;
   ended = true;
-  const left = await leaveMeeting();
+  if (leaving) reason = 'left';
+  const left = await leaveMeeting(firstLeave);
   if (!left) console.error(NOT_LEFT);
   else dropClaim();
   emit({ event: 'call.ended', reason, ...(left ? {} : { bot_left: false, guidance: NOT_LEFT }) });
@@ -510,7 +531,8 @@ process.on('uncaughtException', crashed);
 process.on('unhandledRejection', crashed);
 
 // 1. Create the bot with the AgentCall-style options.
-const body = { meet_url: meetingUrl };
+// "Harvest, leave" from anyone in the call reaches the agent, which decides; without this the bot leaves by itself.
+const body = { meet_url: meetingUrl, leave_policy: 'agent_decides' };
 if (givenName) body.bot_name = givenName;
 const voice = flag('voice'); if (voice) body.voice = voice;
 Object.assign(body, look);
@@ -1065,7 +1087,7 @@ async function shareFiles(cmd, type) {
 }
 
 onCommand = (cmd, type) => {
-  if (type === 'leave' || type === 'meeting.leave') { void finish('left'); return; }
+  if (type === 'leave' || type === 'meeting.leave') { void leaveByAgent(cmd, type); return; }
   if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
   if (SPEAK.has(type) && typeof cmd.text === 'string') { speakLine({ ...cmd, type }); return; }
   // The agent cut its own line: the parts not sent yet go too (the body drops the ones it has queued).

@@ -411,7 +411,7 @@ test('look and voice: flags go on the join; `profile` saves them with PATCH /v1/
     { env: { ...process.env, HARVEST_API_KEY: 'k' }, stdio: 'ignore', cwd: mkdtempSync(join(tmpdir(), 'harvest-look-')) }).once('exit', r));
   try {
     assert.equal(await run(['https://meet.google.com/abc-defg-hij', ...look]), 1);
-    assert.deepEqual(seen.at(-1), ['POST', '/v1/bots', { meet_url: 'https://meet.google.com/abc-defg-hij', ...fields }]);
+    assert.deepEqual(seen.at(-1), ['POST', '/v1/bots', { meet_url: 'https://meet.google.com/abc-defg-hij', leave_policy: 'agent_decides', ...fields }]);
     assert.equal(await run(['profile', '--name', 'Ember', ...look]), 0);
     assert.deepEqual(seen.at(-1), ['PATCH', '/v1/profile', { ...fields, display_name: 'Ember' }]);
     assert.equal(await run(['profile']), 0);
@@ -878,7 +878,7 @@ test('an unknown option is named in a warning and the join goes on; values and k
   const odd = await runToEnd([MEETING, '--template', 'ring', '--verbose', '--bogus', '--language=ru', '--name', 'Sam'], refuseJoin);
   assert.deepEqual(odd.stderr.match(/^WARNING: option --[a-z-]+/gm), ['template', 'verbose', 'bogus', 'language'].map((o) => `WARNING: option --${o}`));
   assert.match(odd.stderr, /write "--language VALUE"/);
-  assert.deepEqual(odd.bodies, [{ meet_url: MEETING, bot_name: 'Sam' }]);
+  assert.deepEqual(odd.bodies, [{ meet_url: MEETING, leave_policy: 'agent_decides', bot_name: 'Sam' }]);
   const documented = [...readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', 'SKILL.md'), 'utf8').split('\nOptions: ')[1].split('\n\n')[0].matchAll(/`(--[a-z-]+)/g)].map((m) => m[1]);
   assert.ok(documented.length > 10);
   const fine = await runToEnd([MEETING, '--turn-window', '--context', '--not-an-option',

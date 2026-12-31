@@ -158,7 +158,7 @@ secret is written once to `<commands>.webhook-secret` — do not print it),
 `--transcript FILE` (only when the owner wants the whole conversation as text: people, you and the chat, one line each, times in UTC;
 on Discord without your own spoken lines), `--max-duration MIN`, `--alone-timeout SEC`, `--vad-timeout SEC` (end turns on a local timer
 instead of the server's `transcript.window`; slower, not needed),
-`--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). Harvest hears and speaks English and Russian only: `--language` takes `en` or `ru`; if the call may use both, pass `--languages ru,en`, most likely first. When someone speaks another language, answer in English.
+`--window-pause-ms MS` (server `transcript.window` pause, 150–1500; try 1250 if people pause mid-sentence and you answer too early). Harvest hears and speaks English and Russian only: `--language` takes `en` or `ru`; if the call may use both, pass `--languages ru,en`, most likely first. When someone speaks another language, the bot itself says once "I only speak English and Russian for now."; answer later lines in that language in English.
 
 The realtime voice runs for at most 8 minutes of a call; the bot stays without it.
 
@@ -278,7 +278,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
 | `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |
 | `client.outdated` | the plugin is too old for the gateway (`required`, `current`); the bridge exits — see Update |
-| `agent.leave_request` | a participant asked the bot to leave; send `leave` if the meeting is done for you |
+| `agent.leave_request` | somebody in the call asked the bot to leave; it stays. Send `leave` only if your owner asked, else say you are staying |
 | `call.max_duration_warning`, `call.ended` | time is nearly up / the bot left; stop watching |
 
 ## When something goes wrong
@@ -342,8 +342,8 @@ Learned from real calls. These rules win over anything longer in this file.
   a lookup.
 - **Never claim done without doing it.** Say "done" / «готово» only after the tool result confirms it.
 - **Chat only when asked**: a link, a code or a list someone requested; never post on your own.
-- **Leave only after the person finishes.** On "you can go" / «можешь выходить», wait until they stop
-  talking, say a goodbye of at most 5 words, then leave.
+- **Leave only when your owner says so**: wait until they stop talking, say a goodbye of at most 5 words,
+  then leave. To anybody else, say you are staying.
 - **Stay responsive: hand off work over about 5 s.** `speak` a 1-3 word
   ack with `job` `{id (new per task), state: "start", eta_s}`, hand the task to a background subagent or job (a fork
   sends it to the main session), and keep watching events. When the result arrives, `speak` it in 1-2 sentences with
@@ -406,6 +406,6 @@ new one. Never run both: they would both speak.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.14`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.15`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
