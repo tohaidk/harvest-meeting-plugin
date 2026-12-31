@@ -17,8 +17,8 @@
 //   --voice-strategy S        direct (you speak with tts.speak/speak) | realtime (bot answers, asks you via agent.request)
 //   --context TEXT            meeting background for the bot (up to 4000 chars)
 //   --trigger-words A,B       words the bot answers to
-//   --language CODE           transcription language (en, ru, ...)
-//   --languages fa,en         every language the call may use, most likely first
+//   --language CODE           transcription language: en or ru (the only ones Harvest supports)
+//   --languages ru,en         both, when the call may use both, most likely first
 //   --webpage-url URL         show this https page as the bot camera once it is in
 //   --max-duration MIN        leave after this many minutes
 //   --alone-timeout SEC       leave this long after everyone else left
@@ -520,7 +520,7 @@ const language = flag('language');
 if (language && !/^[a-z]{2}$/.test(language)) { console.error('--language takes an ISO-639-1 code, e.g. ru or en'); process.exit(2); }
 if (language) body.language = language;
 const languages = flag('languages')?.split(',').map((code) => code.trim()).filter(Boolean);
-if (languages && !languages.every((code) => /^[a-z]{2}$/.test(code))) { console.error('--languages takes ISO-639-1 codes, e.g. fa,en'); process.exit(2); }
+if (languages && !languages.every((code) => /^[a-z]{2}$/.test(code))) { console.error('--languages takes ISO-639-1 codes, e.g. ru,en'); process.exit(2); }
 if (languages?.length) body.languages = languages;
 const context = flag('context'); if (context) body.context = context;
 const triggers = flag('trigger-words'); if (triggers) body.trigger_words = triggers;
@@ -691,7 +691,7 @@ function reportSnapshot(participants) {
   for (const p of people) greet(p.name);
 }
 const ACK_HINT = 'If this is for you: speak first, before any tool call or thinking. If you can answer at once, just answer; else a 1-3 word '
-  + 'acknowledgment in their language of what you heard or will do ("Checking the deploy."), then work. Never sleep or wait in the foreground.';
+  + 'acknowledgment in their language (English or Russian; for any other, English) of what you heard or will do ("Checking the deploy."), then work. Never sleep or wait in the foreground.';
 // One policy for a reply nobody heard (failed, floor_timeout, stale, speak.deferred), word for word the same in
 // SKILL.md and the Harvest gateway (TranscriptWindow NOT_HEARD_RULE): resend only when addressed again, at most once,
 // so a busy room cannot loop resend -> floor_timeout -> speak.deferred -> resend (NY call 2026-12-21: 7 floor_timeouts,

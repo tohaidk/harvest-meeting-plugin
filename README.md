@@ -1,6 +1,6 @@
 # Harvest meeting plugin
 
-Your AI agent joins Google Meet as a signed-in bot that hears, speaks (EN/RU), chats and shares pages.
+Your AI agent joins Google Meet as a signed-in bot that hears and speaks English and Russian (no other languages yet), chats and shares pages.
 
 ```
 /plugin marketplace add <this repo>

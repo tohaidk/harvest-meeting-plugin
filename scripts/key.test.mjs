@@ -19,7 +19,7 @@ async function app(reply) {
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c;
     bodies.push(JSON.parse(raw));
-    res.writeHead(reply[0], { 'content-type': 'application/json' }); res.end(JSON.stringify(reply[1]));
+    res.writeHead(reply[0], { 'content-type': 'application/json', ...reply[2] }); res.end(JSON.stringify(reply[1]));
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return { bodies, url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections(); server.close(); } };
@@ -37,8 +37,13 @@ const ok = [200, { credential: { token: KEY } }];
 test('register: every refusal says what to do next', async () => {
   for (const [reply, step, words] of [
     [[400, { error: 'invalid_or_expired_code' }], verify, /wrong or expired.*run send again/is],
-    [[429, { error: 'registration_rate_limited' }], verify, /too many tries.*wait/is],
+    [[429, { error: 'registration_rate_limited' }], verify, /too many tries.*wait an hour/is],
+    [[429, { error: 'registration_rate_limited' }, { 'retry-after': '700' }], verify, /too many tries.*wait 12 minutes/is],
+    [[429, { error: 'registration_daily_limit' }, { 'retry-after': '49500' }], ['send', '--email', 'a@example.com'], /codes for today.*wait 14 hours/is],
+    [[403, { error: 'use_google_signin' }], verify, /sign in with Google at https:\/\/tryharvest\.ai/i],
+    [[403, { error: 'account_closed' }], verify, /account is closed.*may not be finished.*https:\/\/tryharvest\.ai and delete it again, wait until the site says it is deleted.*another email/is],
     [[503, { error: 'registration_unavailable' }], ['send', '--email', 'a@example.com'], /not available.*few minutes/is],
+    [[503, { error: 'registration_unavailable' }, { 'retry-after': '1500' }], ['send', '--email', 'a@example.com'], /not available.*wait 25 minutes.*sign in with Google at https:\/\/tryharvest\.ai/is],
     [[400, { error: 'invalid_email' }], ['send', '--email', 'nope'], /email address/i],
   ]) {
     const a = await app(reply); const { home, file } = newHome();

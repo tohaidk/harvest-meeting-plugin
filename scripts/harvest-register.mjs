@@ -41,8 +41,12 @@ if (!['send', 'verify'].includes(step) || !email || (step === 'verify' && !flag(
 const REQUEST_TIMEOUT_MS = 30_000;
 const NEXT_STEP = {
   invalid_or_expired_code: 'The code is wrong or expired. Ask the user to check it (use the newest email); if it is right, run send again for a new code.',
-  registration_rate_limited: 'Too many tries. Wait an hour, or get a key at https://tryharvest.ai (Developers).',
+  registration_rate_limited: 'Too many tries. Wait {wait}, or get a key at https://tryharvest.ai (Developers).',
+  registration_daily_limit: 'This address got all its codes for today. Wait {wait}, or get a key at https://tryharvest.ai (Developers).',
+  use_google_signin: 'This address can only sign in with Google. Ask the user to sign in with Google at https://tryharvest.ai and get a key there (Developers).',
+  account_closed: 'This account is closed, but its deletion may not be finished. Sign in at https://tryharvest.ai and delete it again, wait until the site says it is deleted, then sign up. Or use another email.',
   registration_unavailable: 'Sign-up is not available right now. Try again in a few minutes.',
+  registration_paused: 'Sign-up by email is not available right now. Wait {wait}, or ask the user to sign in with Google at https://tryharvest.ai and get a key there (Developers).',
   invalid_email: 'Harvest does not accept this email address. Check it with the user.',
 };
 // The code works once: find out that the key cannot be saved before it is used up.
@@ -57,12 +61,22 @@ const res = await fetch(`${base}/api/register/${step}`, {
 });
 const body = await res?.json().catch(() => ({}));
 if (!res?.ok) {
-  if (res) console.error(`Harvest ${step} failed: HTTP ${res.status} ${body.error ?? ''}. ${NEXT_STEP[body.error] ?? (res.status >= 500 ? NEXT_STEP.registration_unavailable : '')}`);
+  const retryAfter = res?.headers.get('retry-after');
+  const unavailable = Number(retryAfter) > 0 ? NEXT_STEP.registration_paused : NEXT_STEP.registration_unavailable;
+  const next = res?.status >= 500 ? unavailable : NEXT_STEP[body?.error] ?? '';
+  if (res) console.error(`Harvest ${step} failed: HTTP ${res.status} ${body?.error ?? ''}. ${next.replace('{wait}', waitText(retryAfter))}`);
   process.exitCode = 1;
 } else if (step === 'send') {
   console.log(`Code sent to ${email}. Ask the user for the 6-digit code, then run verify.`);
 } else {
   saveKey(body.credential?.token);
+}
+
+function waitText(retryAfter) {
+  const minutes = Math.ceil(Number(retryAfter) / 60);
+  if (!(minutes > 0)) return 'an hour';
+  if (minutes === 1) return '1 minute';
+  return minutes < 120 ? `${minutes} minutes` : `${Math.ceil(minutes / 60)} hours`;
 }
 
 function saveKey(token) {
