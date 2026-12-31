@@ -19,9 +19,6 @@ the call, writes one notes file and
 reports `MEETING FINAL: <path>`. Keep the main session open during the call. Other hosts use a native background
 subagent if they have one that fits, and otherwise join directly.
 
-With Harvest Desktop, the same skill follows the calls recorded on your computer: connect your AI in the app
-(Settings > Connect your AI). No key or bot is needed for that.
-
 Works with any agent that can run a shell: the bridge (`scripts/harvest-bridge.mjs`, Node 22+, no
 dependencies) writes meeting events to a JSONL file and reads commands from another file.
 API reference: https://gateway.tryharvest.ai/v1/docs
