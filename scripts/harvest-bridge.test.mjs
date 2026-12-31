@@ -878,7 +878,7 @@ test('an unknown option is named in a warning and the join goes on; values and k
   const odd = await runToEnd([MEETING, '--template', 'ring', '--verbose', '--bogus', '--language=ru', '--name', 'Sam'], refuseJoin);
   assert.deepEqual(odd.stderr.match(/^WARNING: option --[a-z-]+/gm), ['template', 'verbose', 'bogus', 'language'].map((o) => `WARNING: option --${o}`));
   assert.match(odd.stderr, /write "--language VALUE"/);
-  assert.deepEqual(odd.bodies, [{ meet_url: MEETING, bot_name: 'Sam' }]);
+  assert.deepEqual(odd.bodies, [{ meet_url: MEETING, leave_policy: 'agent_decides', bot_name: 'Sam' }]);
   const documented = [...readFileSync(join(scriptsDir, '..', 'skills', 'harvest-meeting', 'SKILL.md'), 'utf8').split('\nOptions: ')[1].split('\n\n')[0].matchAll(/`(--[a-z-]+)/g)].map((m) => m[1]);
   assert.ok(documented.length > 10);
   const fine = await runToEnd([MEETING, '--turn-window', '--context', '--not-an-option',
