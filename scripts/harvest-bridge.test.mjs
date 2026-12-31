@@ -448,6 +448,29 @@ test('user.message: the server window by default; --vad-timeout alone keeps the 
   } finally { windowed.child.kill(); g.server.close(); }
 });
 
+test('user.message: none for a line that only tells the agent to stop, on the window or the timer; the event itself stays', async () => {
+  const g = await gateway(joined);
+  const stop = { seq: 1, speaker: 'Anton', text: 'Stop, stop, that is enough.', stop_only: true };
+  const ask = { seq: 2, speaker: 'Anton', text: 'What is the price?' };
+  const final = (line) => g.seen.send({ type: 'transcript.final', is_self: false, ...line });
+  const window = (...lines) => g.seen.send({ type: 'transcript.window', reason: 'pause', lines });
+  for (const args of [[], ['--vad-timeout', '0.2']]) {
+    const b = bridge(g.api, args);
+    const of = (event) => b.events().filter((e) => e.event === event);
+    try {
+      await wait(() => of('call.bot_ready').length > 0);
+      final(stop); window(stop);
+      await new Promise((r) => setTimeout(r, 600));
+      assert.deepEqual(of('user.message'), []);
+      assert.equal(of('transcript.final')[0].stop_only, true);
+      final(ask); window(ask);
+      await wait(() => of('user.message').length > 0);
+      assert.deepEqual(of('user.message').map((e) => e.text), ['What is the price?']);
+    } finally { b.child.kill(); }
+  }
+  g.server.close();
+});
+
 test('user.message without a window: said after 4 s, then on the --vad-timeout timer; a late window adds only new lines; a held window is not cut short, a lost one is said', async () => {
   const g = await gateway(joined);
   const line = (seq) => ({ seq, speaker: 'Vadym', text: `line ${seq}.` });
@@ -751,6 +774,28 @@ test('no snapshot (an older gateway): the first live join still greets; the bot\
   } finally {
     b.child.kill(); g.server.close();
   }
+});
+
+test('a reply dropped because the person said stop: the event says stay silent, not answer now; "Never mind." still reaches the agent', async () => {
+  const guidance = 'Not played: the person told you to stop. Drop this reply and stay silent.';
+  const g = await gateway(joined, (cmd, send) => {
+    if (cmd.type === 'speak') send({ type: 'result', id: cmd.id, command: cmd.type, status: 'rejected', reason: 'superseded_by_stop', guidance });
+  });
+  const b = bridge(g.api);
+  const heard = (line) => {
+    g.seen.send({ type: 'transcript.final', is_self: false, ...line });
+    g.seen.send({ type: 'transcript.window', reason: 'pause', lines: [line] });
+  };
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, JSON.stringify({ type: 'speak', text: 'It is on Friday.' }) + '\n');
+    heard({ seq: 1, speaker: 'Anton', text: 'Stop.', stop_only: true });
+    await wait(() => b.events().some((e) => e.event === 'command.error'));
+    assert.equal(b.events().find((e) => e.event === 'command.error').guidance, guidance);
+    heard({ seq: 2, speaker: 'Anton', text: 'Never mind.' });
+    await wait(() => b.events().some((e) => e.event === 'user.message'));
+    assert.deepEqual(b.events().filter((e) => e.event === 'user.message').map((e) => e.text), ['Never mind.']);
+  } finally { b.child.kill(); g.server.close(); }
 });
 
 test('speak results carry the not-heard guidance: superseded = answer both now; stale = resend only when addressed again', async () => {

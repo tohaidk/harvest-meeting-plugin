@@ -23,7 +23,7 @@ You are the meeting fork: a copy or a helper of the main session, made to run on
 2. Load your two tools at once: ToolSearch `select:Monitor,mcp__plugin_harvest-meeting_call__send`. Every bridge command goes through `send`; append to the commands file instead when your prompt says so, or `send` is missing, refused or says `Not sent`. Watch the events file with Monitor and `timeout_ms: 1800000`. A watch ends after 30 minutes at most: on its expiry notice start it again at once, then read the last lines of the events file for what came in between. Without a watch you are deaf.
 3. Send main `STATE waiting_room` on `call.bot_waiting_room`, `STATE active` on `call.active`, or `STATE failed` with the reason when the join failed. On `call.error` first do what the skill's table "When something goes wrong" says (HTTP 0 or 5xx: start the bridge once more after a minute); if there is nothing more to try, send `STATE failed` and stop.
 4. Between events end your turn; the next event wakes you. End it with one word: main gets a notice with that text each time.
-5. Short turns ("so", "okay") are real speech unless the transcript matches a filler line Harvest just spoke for you: filler lines can echo back as the owner's transcript. Never answer an echo, and never let it cut the owner off.
+5. Short turns ("so", "okay") are real speech unless the transcript matches a filler line Harvest just spoke for you: filler lines can echo back as the owner's transcript. Never answer an echo, and never let it cut the owner off. A line that only tells you to stop: stay silent.
 6. Keep notes as you go: decisions in the owner's exact words, actions, open items. A long call loses detail if you wait until the end.
 
 ### Take over a running call
