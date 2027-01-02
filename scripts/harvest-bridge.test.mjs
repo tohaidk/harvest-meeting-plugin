@@ -149,6 +149,46 @@ test('speak parts: part k+1 goes when part k starts (await_playback false on all
   }
 });
 
+test('a speak sent after a chat message waits until the message is in the chat; not posted: it is not said and comes back', async () => {
+  const wire = [];
+  const g = await gateway(joined, (cmd) => { if (cmd.type !== 'ping') wire.push(cmd); });
+  const b = bridge(g.api);
+  const write = (...cmds) => appendFileSync(b.cmd, cmds.map((c) => JSON.stringify(c) + '\n').join(''));
+  const types = () => wire.map((c) => c.text ?? c.type);
+  const answer = (status, more = {}) => g.seen.send({ type: 'result', command: 'send_chat', status, ...more });
+  const settle = () => new Promise((r) => setTimeout(r, 400));
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    write({ command: 'send_chat', text: 'link 1' }, { command: 'speak', text: "It's in the chat." });
+    await wait(() => wire.length >= 1);
+    await settle();
+    assert.deepEqual(types(), ['link 1']);
+    answer('completed', { delivered: true });
+    await wait(() => wire.length >= 2);
+    assert.deepEqual(types(), ['link 1', "It's in the chat."]);
+
+    write({ command: 'send_chat', text: 'link 2' }, { command: 'speak', text: 'Posted.' });
+    await wait(() => wire.length >= 3);
+    answer('rejected', { reason: 'chat_not_sent', guidance: 'Send it again.' });
+    await wait(() => b.events().some((e) => e.not_said));
+    const error = b.events().find((e) => e.not_said);
+    assert.equal(error.event, 'command.error');
+    assert.equal(error.not_said, 'Posted.');
+    assert.match(error.guidance, /^Send it again\. .*not spoken/);
+
+    write({ command: 'send_chat', text: 'link 3' }, { command: 'speak', text: 'Cut.' }, { command: 'interrupt' });
+    await wait(() => b.events().some((e) => e.event === 'speak.dropped'));
+    assert.equal(b.events().find((e) => e.event === 'speak.dropped').text, 'Cut.');
+    answer('completed');
+    write({ command: 'send_chat', text: 'link 4' }, { command: 'speak', text: 'Lost.' });
+    await wait(() => types().includes('link 4'));
+    g.seen.drop();
+    await wait(() => b.events().some((e) => e.not_said === 'Lost.'));
+    assert.equal(b.events().find((e) => e.not_said === 'Lost.').reason, 'stream_closed');
+    assert.deepEqual(types(), ['link 1', "It's in the chat.", 'link 2', 'link 3', 'interrupt', 'link 4']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
 test('a background job: every part of the result carries the job, update-job goes through, and job.result comes back', async () => {
   const wire = [];
   const g = await gateway(joined, (cmd, send) => {

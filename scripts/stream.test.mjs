@@ -111,7 +111,7 @@ test('a 426 during the call does not end it', async () => {
 
 test('a drop answers every command that had no result yet, once; an answered one is not reported', async () => {
   await run({ onCommand: (cmd, send) => { if (cmd.id === 'done' || cmd.type === 'lower-hand') send({ type: 'result', id: cmd.id, command: cmd.type, status: 'ok' }); } }, async (g, b) => {
-    const lines = [{ command: 'chat', id: 'done', text: 'a' }, { command: 'chat', id: 'lost', text: 'b' }, { command: 'raise-hand' }, { command: 'lower-hand' }, { command: 'speak', id: 's', text: 'Hi.' }];
+    const lines = [{ command: 'speak', id: 's', text: 'Hi.' }, { command: 'chat', id: 'done', text: 'a' }, { command: 'chat', id: 'lost', text: 'b' }, { command: 'raise-hand' }, { command: 'lower-hand' }];
     appendFileSync(b.cmd, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
     assert.ok(await until(() => g.seen.commands.length === 5 && b.of('command.ack').length === 2));
     g.seen.drop();

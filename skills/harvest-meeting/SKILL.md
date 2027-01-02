@@ -214,8 +214,9 @@ echo '{"command":"leave"}' >> "$COMMANDS"
 ```
 
 The ack is a tool call of its own, first in your reply; the lookup or the job goes in a later call of the same reply. In one
-command the room waits until you have written both. When you post something in the chat, say so at the same time and do not
-wait for the `command.ack`: if it failed you get `command.error`, and then you say that.
+command the room waits until you have written both. To post something in the chat, send `send_chat` first and
+right after it the `speak` that says so. Do not wait: the bridge speaks that line once the message is in the chat (3 to 5 s).
+If it failed you get `command.error` with your line in `not_said`: nobody heard it, so say what is true.
 
 Always append with `>>`, one whole JSON object per line, as UTF-8 (PowerShell: `Add-Content -Encoding utf8`). A line that
 cannot be read gives `command.error` with `reason` `invalid_json`, `invalid_encoding` or `invalid_command` and did nothing:
@@ -406,6 +407,6 @@ new one. Never run both: they would both speak.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.15`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.16`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs
