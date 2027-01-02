@@ -966,8 +966,15 @@ function takeAfterChat(chat) {
   afterChat = afterChat.filter((waiting) => waiting.chat !== chat);
   return lines;
 }
+const LEAVE_AFTER_CHAT_MS = 15_000; // the bot's own limit for one chat message
+/** "The link is in the chat, bye" and then a leave: the line is said first. */
+async function leaveAfterChat(cmd, type) {
+  for (const end = Date.now() + LEAVE_AFTER_CHAT_MS; afterChat.length && Date.now() < end;) await sleep(50);
+  if (afterChat.length) dropAllUnsent('leave');
+  await leaveByAgent(cmd, type);
+}
 const notSaid = (lines, guidance) => (lines.length ? { not_said: lines.map(({ text }) => text).join(' '),
-  guidance: [guidance, 'Your line in not_said was not spoken, because the message is not confirmed in the chat. Say now, in one short line, what is true.'].filter(Boolean).join(' ') } : {});
+  guidance: [guidance, 'Your line in not_said was not spoken, because the message is not confirmed in the chat. Say what is true instead, in one short line.'].filter(Boolean).join(' ') } : {});
 function speakLine(cmd) {
   heldShort = null;
   const texts = speakChunks(cmd.text);
@@ -1101,7 +1108,7 @@ async function shareFiles(cmd, type) {
 }
 
 onCommand = (cmd, type) => {
-  if (type === 'leave' || type === 'meeting.leave') { void leaveByAgent(cmd, type); return; }
+  if (type === 'leave' || type === 'meeting.leave') { void leaveAfterChat(cmd, type); return; }
   if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
   if (SPEAK.has(type) && typeof cmd.text === 'string') {
     const chat = unanswered.findLast((sent) => CHAT.has(sent.type));

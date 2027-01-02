@@ -189,6 +189,21 @@ test('a speak sent after a chat message waits until the message is in the chat; 
   } finally { b.child.kill(); g.server.close(); }
 });
 
+test('a leave after a chat message and its line: the line goes out first', async () => {
+  const order = [];
+  const g = await gateway((req) => { if (req.method === 'DELETE') order.push('leave'); return joined(req); }, (cmd) => { if (cmd.type !== 'ping') order.push(cmd.text); });
+  const b = bridge(g.api);
+  try {
+    await wait(() => b.events().some((e) => e.event === 'call.bot_ready'));
+    appendFileSync(b.cmd, [{ command: 'send_chat', text: 'link' }, { command: 'speak', text: 'In the chat, bye.' }, { command: 'leave' }].map((c) => JSON.stringify(c) + '\n').join(''));
+    await wait(() => order.length >= 1);
+    await new Promise((r) => setTimeout(r, 400));
+    g.seen.send({ type: 'result', command: 'send_chat', status: 'completed' });
+    assert.equal(await b.exited, 0);
+    assert.deepEqual(order, ['link', 'In the chat, bye.', 'leave']);
+  } finally { b.child.kill(); g.server.close(); }
+});
+
 test('a background job: every part of the result carries the job, update-job goes through, and job.result comes back', async () => {
   const wire = [];
   const g = await gateway(joined, (cmd, send) => {
