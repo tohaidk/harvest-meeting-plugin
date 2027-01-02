@@ -214,8 +214,9 @@ echo '{"command":"leave"}' >> "$COMMANDS"
 ```
 
 The ack is a tool call of its own, first in your reply; the lookup or the job goes in a later call of the same reply. In one
-command the room waits until you have written both. When you post something in the chat, say so at the same time and do not
-wait for the `command.ack`: if it failed you get `command.error`, and then you say that.
+command the room waits until you have written both. To post something in the chat, send `send_chat` first and
+right after it the `speak` that says so. Do not wait: the bridge holds every `speak` sent after it until the message is in the chat (3 to 5 s).
+If it failed you get `command.error` with your line in `not_said`: nobody heard it, so say what is true.
 
 Always append with `>>`, one whole JSON object per line, as UTF-8 (PowerShell: `Add-Content -Encoding utf8`). A line that
 cannot be read gives `command.error` with `reason` `invalid_json`, `invalid_encoding` or `invalid_command` and did nothing:
@@ -276,7 +277,7 @@ after every page change, `meeting.share_video_ended` when a video finishes.
 | `call.ended` with `bot_left: false` | the bridge could not reach Harvest for 3 to 10 minutes and stopped; the bot is still in the meeting. Start the bridge for the same link again to take it over; after about 10 minutes without one the bot leaves by itself |
 | `speak.held` | a short line was not played because someone was talking; it plays once the room is quiet |
 | `speak.deferred` | your line was not played because someone was talking; nobody heard it (see "A dropped reply" below) |
-| `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused (`reason`, `text`) |
+| `speak.dropped` | the rest of a long line was not sent because an earlier part was interrupted or refused, or a line that waited for a chat message was cut by `interrupt` or `leave` (`reason`, `text`) |
 | `client.outdated` | the plugin is too old for the gateway (`required`, `current`); the bridge exits — see Update |
 | `agent.leave_request` | somebody in the call asked the bot to leave; it stays. Send `leave` only if your owner asked, else say you are staying |
 | `call.max_duration_warning`, `call.ended` | time is nearly up / the bot left; stop watching |
@@ -406,6 +407,6 @@ new one. Never run both: they would both speak.
 
 ## REST (if you prefer HTTP directly)
 
-Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.15`
+Base `https://gateway.tryharvest.ai/v1`, `Authorization: Bearer <key>` and `X-Harvest-Client: harvest-meeting/0.2.16`
 on every request and on the WebSocket upgrade (without it the gateway may answer 426 `client_outdated`).
 Full reference: https://gateway.tryharvest.ai/v1/docs

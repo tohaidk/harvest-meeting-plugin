@@ -799,7 +799,10 @@ const onMessage = (m) => {
     const sent = commandAnswered(data);
     if (CHAT.has(sent?.type) && data.status !== 'failed' && data.status !== 'rejected') writeTranscript(`${botName} (chat)`, sent.text ?? sent.message);
     const guidance = SPEAK.has(data.command) ? speakGuidance(data) : undefined;
-    emit({ ...data, ...(guidance ? { guidance } : {}), event: data.status === 'failed' || data.status === 'rejected' ? 'command.error' : 'command.ack' });
+    const failed = data.status === 'failed' || data.status === 'rejected';
+    const lines = takeAfterChat(sent);
+    emit({ ...data, ...(guidance ? { guidance } : {}), ...(failed ? notSaid(lines, data.guidance) : {}), event: failed ? 'command.error' : 'command.ack' });
+    if (!failed) for (const line of lines) speakLine(line);
     if (SPEAK.has(data.command)) speakResult(data);
     return;
   }
@@ -955,6 +958,23 @@ function commandAnswered({ id, command }) {
   const i = unanswered.findIndex((cmd) => (id == null ? cmd.type === command : cmd.id === id));
   return i >= 0 ? unanswered.splice(i, 1)[0] : undefined;
 }
+// A chat message takes 3 to 5 s to appear in the room, a speak under 1 s: "It's in the chat" was heard before the link was
+// there (11 of 13 test calls, 2026-12-25). A speak sent after a chat message waits for its result; the gateway always sends one.
+let afterChat = []; // { chat, cmd }
+function takeAfterChat(chat) {
+  const lines = afterChat.filter((waiting) => waiting.chat === chat).map(({ cmd }) => cmd);
+  afterChat = afterChat.filter((waiting) => waiting.chat !== chat);
+  return lines;
+}
+const LEAVE_AFTER_CHAT_MS = 15_000; // the bot's own limit for one chat message
+/** "The link is in the chat, bye" and then a leave: the line is said first. */
+async function leaveAfterChat(cmd, type) {
+  for (const end = Date.now() + LEAVE_AFTER_CHAT_MS; afterChat.length && Date.now() < end;) await sleep(50);
+  if (afterChat.length) dropAllUnsent('leave');
+  await leaveByAgent(cmd, type);
+}
+const notSaid = (lines, guidance) => (lines.length ? { not_said: lines.map(({ text }) => text).join(' '),
+  guidance: [guidance, 'Your line in not_said was not spoken, because the message is not confirmed in the chat. Say what is true instead, in one short line.'].filter(Boolean).join(' ') } : {});
 function speakLine(cmd) {
   heldShort = null;
   const texts = speakChunks(cmd.text);
@@ -997,8 +1017,8 @@ function dropRest(cmd, reason) {
 /** The stream dropped: the results of the commands in flight went with it. */
 function failInFlight() {
   for (const cmd of unanswered.splice(0)) {
-    emit({ event: 'command.error', reason: 'stream_closed', command: cmd.type, id: cmd.id,
-      guidance: 'The connection dropped before the result: this command may have worked. Check before you send it again.' });
+    const guidance = 'The connection dropped before the result: this command may have worked. Check before you send it again.';
+    emit({ event: 'command.error', reason: 'stream_closed', command: cmd.type, id: cmd.id, guidance, ...notSaid(takeAfterChat(cmd), guidance) });
   }
   for (const cmd of pendingSpeaks.values()) {
     clearTimeout(cmd._timer);
@@ -1017,6 +1037,7 @@ function dropAllUnsent(reason) {
     emit({ event: 'speak.dropped', reason, text: [cmd.text, ...rest.map((part) => part.text)].join(' ') });
   }
   cooldownRetries.clear();
+  for (const { cmd } of afterChat.splice(0)) emit({ event: 'speak.dropped', reason, text: cmd.text });
   for (const g of [...speakRest.keys()]) dropRest({ _g: g }, reason);
 }
 const deferredReason = (result) => result.reason === 'queued_hand_raised' || result.reason === 'floor_timeout';
@@ -1087,9 +1108,14 @@ async function shareFiles(cmd, type) {
 }
 
 onCommand = (cmd, type) => {
-  if (type === 'leave' || type === 'meeting.leave') { void leaveByAgent(cmd, type); return; }
+  if (type === 'leave' || type === 'meeting.leave') { void leaveAfterChat(cmd, type); return; }
   if (SHARE_FILES.has(type)) { void shareFiles(cmd, type); return; }
-  if (SPEAK.has(type) && typeof cmd.text === 'string') { speakLine({ ...cmd, type }); return; }
+  if (SPEAK.has(type) && typeof cmd.text === 'string') {
+    const chat = unanswered.findLast((sent) => CHAT.has(sent.type));
+    if (chat) afterChat.push({ chat, cmd: { ...cmd, type } });
+    else speakLine({ ...cmd, type });
+    return;
+  }
   // The agent cut its own line: the parts not sent yet go too (the body drops the ones it has queued).
   if (type === 'interrupt' || type === 'audio.clear' || type === 'audio-clear') dropAllUnsent('interrupt');
   sendCmd({ ...cmd, type });
